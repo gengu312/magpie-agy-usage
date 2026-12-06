@@ -1,0 +1,33 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import "../page/view.js";
+
+const V = globalThis.AgyQuotaView;
+
+test("formatPercent and toneForFraction handle edge cases", () => {
+  assert.equal(V.formatPercent(0), "0%");
+  assert.equal(V.formatPercent(1), "100%");
+  assert.equal(V.formatPercent(0.9392), "93.9%");
+  assert.equal(V.formatPercent(null), "—");
+
+  assert.equal(V.toneForFraction(0.8, false), "good");
+  assert.equal(V.toneForFraction(0.35, false), "warn");
+  assert.equal(V.toneForFraction(0.1, false), "low");
+  assert.equal(V.toneForFraction(1, true), "disabled");
+});
+
+test("formatCountdown formats days, hours, and minutes and ignores epoch 0 placeholder", () => {
+  const base = Date.parse("2026-12-06T12:00:00Z");
+  assert.equal(V.formatCountdown("2026-12-13T01:20:00Z", base), "6d 13h");
+  assert.equal(V.formatCountdown("2026-12-06T16:07:00Z", base), "4h 7m");
+  assert.equal(V.formatCountdown("2026-12-06T11:50:00Z", base), "0m");
+  assert.equal(V.isValidResetTime("1970-01-01T00:00:00Z"), false);
+  assert.equal(V.formatCountdown("1970-01-01T00:00:00Z", base), "");
+});
+
+test("sortBuckets places 5h before weekly and instanceTitle localizes default CLI", () => {
+  const sorted = V.sortBuckets([{ window: "weekly" }, { window: "5h" }]);
+  assert.deepEqual(sorted.map((b) => b.window), ["5h", "weekly"]);
+  assert.equal(V.instanceTitle({ id: "default", label: "Default CLI" }, "zh-CN"), "本机默认 CLI");
+  assert.equal(V.instanceTitle({ id: "t3:work", label: "Work" }, "zh-CN"), "Work");
+});

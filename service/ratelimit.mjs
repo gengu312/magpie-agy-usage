@@ -1,0 +1,291 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { parseUsageOutput } from "./parser.mjs";
+
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_COOLDOWN_MS = 60_000;
+export const ALLOWED_AUTO_REFRESH_MINUTES = new Set([0, 15, 30, 60]);
+export const CLI_TIMEOUT_MS = 20_000;
+
+export function getDataDir() {
+  if (process.env.MAGPIE_AGY_DATA_DIR) {
+    return process.env.MAGPIE_AGY_DATA_DIR;
+  }
+  return path.join(os.homedir(), ".config", "magpie", "plugin-data", "magpie-agy-usage");
+}
+
+export function getDefaultCachePath() {
+  if (process.env.MAGPIE_AGY_CACHE_FILE) {
+    return process.env.MAGPIE_AGY_CACHE_FILE;
+  }
+  return path.join(getDataDir(), "cache.json");
+}
+
+function ensureSymlink(target, linkPath) {
+  try {
+    const existing = fs.readlinkSync(linkPath);
+    if (existing === target) return;
+    fs.unlinkSync(linkPath);
+  } catch {
+    try {
+      fs.rmSync(linkPath, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+  fs.symlinkSync(target, linkPath);
+}
+
+/**
+ * Prepares an isolated virtual HOME directory so `agy usage --json` queries that specific
+ * instance without touching default `~/.gemini` or reading/copying any token contents:
+ * - For `antigravity-acp` tokens (T3 Code layout): symlinks the token path into
+ *   `<virtualHome>/.gemini/antigravity-cli/antigravity-oauth-token`.
+ * - For `antigravity-cli` tokens: symlinks `<virtualHome>/.gemini -> instance.configDir`.
+ */
+export function ensureVirtualHome(instance, homesRoot = path.join(getDataDir(), "homes")) {
+  const safeId = String(instance.hash || instance.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+  const virtualHome = path.join(homesRoot, safeId);
+  const geminiPath = path.join(virtualHome, ".gemini");
+
+  fs.mkdirSync(virtualHome, { recursive: true });
+
+  if (instance.tokenSourceSubdir === "antigravity-acp" && instance.tokenPath) {
+    // If `.gemini` was previously a symlink, replace with a real directory
+    try {
+      if (fs.lstatSync(geminiPath).isSymbolicLink()) {
+        fs.unlinkSync(geminiPath);
+      }
+    } catch {
+      // does not exist yet
+    }
+    const cliDir = path.join(geminiPath, "antigravity-cli");
+    fs.mkdirSync(cliDir, { recursive: true });
+    ensureSymlink(instance.tokenPath, path.join(cliDir, "antigravity-oauth-token"));
+  } else {
+    ensureSymlink(instance.configDir, geminiPath);
+  }
+
+  return virtualHome;
+}
+
+export function buildCliEnv(instance, baseEnv = process.env, homesRoot) {
+  const env = { ...baseEnv };
+  // Strip T3-injected Antigravity session env vars so `agy usage --json` runs cleanly.
+  delete env.GEMINI_HOME;
+  delete env.ANTIGRAVITY_APP_DATA_DIR;
+  delete env.ANTIGRAVITY_LS_ADDRESS;
+  delete env.ANTIGRAVITY_CSRF_TOKEN;
+  delete env.ANTIGRAVITY_AGENTAPI_EXE;
+  delete env.ANTIGRAVITY_CONVERSATION_ID;
+  delete env.ANTIGRAVITY_TRAJECTORY_ID;
+
+  if (instance.isolated && instance.configDir) {
+    env.HOME = ensureVirtualHome(instance, homesRoot);
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+    env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  }
+  return env;
+}
+
+export async function runOfficialAgyUsage(instance, agyBin) {
+  const env = buildCliEnv(instance);
+  const { stdout } = await execFileAsync(agyBin, ["usage", "--json"], {
+    env,
+    timeout: CLI_TIMEOUT_MS,
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  return parseUsageOutput(stdout);
+}
+
+export class QuotaStore {
+  constructor(options = {}) {
+    this.cacheFile = options.cacheFile || getDefaultCachePath();
+    this.cooldownMs = Math.max(DEFAULT_COOLDOWN_MS, Number(options.cooldownMs) || DEFAULT_COOLDOWN_MS);
+    this.now = options.now || (() => Date.now());
+    this.runner = options.runner || runOfficialAgyUsage;
+    this.agyBin = options.agyBin || "agy";
+    this.inFlight = new Map();
+    const loaded = this.#loadCache();
+    this.records = loaded.records;
+    this.autoRefreshMinutes = loaded.autoRefreshMinutes;
+  }
+
+  #loadCache() {
+    try {
+      const raw = fs.readFileSync(this.cacheFile, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        const records = parsed.records && typeof parsed.records === "object" ? parsed.records : {};
+        const mins = Number(parsed.autoRefreshMinutes);
+        const autoRefreshMinutes = ALLOWED_AUTO_REFRESH_MINUTES.has(mins) ? mins : 0;
+        return { records, autoRefreshMinutes };
+      }
+    } catch {
+      // Cache does not exist or is unreadable; start clean.
+    }
+    return { records: {}, autoRefreshMinutes: 0 };
+  }
+
+  #saveCache() {
+    try {
+      fs.mkdirSync(path.dirname(this.cacheFile), { recursive: true });
+      const tmp = `${this.cacheFile}.${process.pid}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify(
+          {
+            version: 1,
+            updatedAt: new Date(this.now()).toISOString(),
+            autoRefreshMinutes: this.autoRefreshMinutes,
+            records: this.records,
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      fs.renameSync(tmp, this.cacheFile);
+    } catch {
+      // Best-effort persistence; do not fail API response if disk write fails.
+    }
+  }
+
+  setAutoRefreshMinutes(minutes) {
+    const mins = Number(minutes);
+    if (!ALLOWED_AUTO_REFRESH_MINUTES.has(mins)) {
+      throw new Error("autoRefreshMinutes must be 0, 15, 30, or 60");
+    }
+    this.autoRefreshMinutes = mins;
+    this.#saveCache();
+    return this.autoRefreshMinutes;
+  }
+
+  getCooldownRemainingMs(instanceId) {
+    const rec = this.records[instanceId];
+    if (!rec || !rec.lastAttemptAt) return 0;
+    const elapsed = this.now() - rec.lastAttemptAt;
+    return elapsed < this.cooldownMs ? this.cooldownMs - elapsed : 0;
+  }
+
+  snapshot(instances) {
+    const nowMs = this.now();
+    return instances.map((inst) => {
+      const rec = this.records[inst.id] || null;
+      const cooldownRemainingMs = this.getCooldownRemainingMs(inst.id);
+      const refreshing = this.inFlight.has(inst.id);
+      return {
+        id: inst.id,
+        label: inst.label,
+        source: inst.source,
+        isolated: Boolean(inst.isolated),
+        sharedWith: Array.isArray(inst.sharedWith) ? inst.sharedWith : [],
+        configDir: inst.configDir,
+        exists: inst.exists,
+        refreshing,
+        lastFetchedAt: rec?.lastFetchedAt ? new Date(rec.lastFetchedAt).toISOString() : null,
+        lastAttemptAt: rec?.lastAttemptAt ? new Date(rec.lastAttemptAt).toISOString() : null,
+        nextAllowedAt: rec?.lastAttemptAt
+          ? new Date(rec.lastAttemptAt + this.cooldownMs).toISOString()
+          : null,
+        cooldownRemainingMs,
+        cooldownSeconds: Math.ceil(cooldownRemainingMs / 1000),
+        status: !inst.exists
+          ? "missing"
+          : refreshing
+            ? "refreshing"
+            : rec?.error
+              ? "error"
+              : rec?.data
+                ? "ok"
+                : "idle",
+        error: rec?.error || null,
+        data: rec?.data || null,
+        serverTime: new Date(nowMs).toISOString(),
+      };
+    });
+  }
+
+  async refreshInstance(instance) {
+    if (!instance.exists) {
+      return {
+        id: instance.id,
+        outcome: "skipped",
+        reason: "missing_dir",
+        cooldownRemainingMs: 0,
+      };
+    }
+
+    // Concurrent deduplication: return the in-flight promise if already refreshing.
+    if (this.inFlight.has(instance.id)) {
+      return this.inFlight.get(instance.id);
+    }
+
+    const cooldownRemainingMs = this.getCooldownRemainingMs(instance.id);
+    if (cooldownRemainingMs > 0) {
+      return {
+        id: instance.id,
+        outcome: "cooldown",
+        cooldownRemainingMs,
+        cooldownSeconds: Math.ceil(cooldownRemainingMs / 1000),
+      };
+    }
+
+    const task = (async () => {
+      const attemptAt = this.now();
+      const prev = this.records[instance.id] || {};
+      this.records[instance.id] = {
+        ...prev,
+        lastAttemptAt: attemptAt,
+      };
+      this.#saveCache();
+
+      try {
+        const data = await this.runner(instance, this.agyBin);
+        this.records[instance.id] = {
+          lastAttemptAt: attemptAt,
+          lastFetchedAt: this.now(),
+          error: null,
+          data,
+        };
+        this.#saveCache();
+        return { id: instance.id, outcome: "refreshed" };
+      } catch (err) {
+        this.records[instance.id] = {
+          ...this.records[instance.id],
+          lastAttemptAt: attemptAt,
+          error: err?.message ? String(err.message) : "Failed to run agy usage --json",
+        };
+        this.#saveCache();
+        return {
+          id: instance.id,
+          outcome: "error",
+          error: this.records[instance.id].error,
+        };
+      } finally {
+        this.inFlight.delete(instance.id);
+      }
+    })();
+
+    this.inFlight.set(instance.id, task);
+    return task;
+  }
+
+  async refreshMany(instances, targetId) {
+    const targets =
+      targetId && targetId !== "all"
+        ? instances.filter((i) => i.id === targetId)
+        : instances;
+
+    if (targets.length === 0) {
+      return { results: [], notFound: true };
+    }
+
+    const results = await Promise.all(targets.map((inst) => this.refreshInstance(inst)));
+    return { results, notFound: false };
+  }
+}

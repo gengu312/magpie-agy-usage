@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { QuotaStore } from "../service/ratelimit.mjs";
+import { createApp } from "../service/server.mjs";
+
+const MOCK_USAGE = {
+  description: "",
+  groups: [
+    {
+      name: "Gemini Models",
+      description: "",
+      buckets: [
+        { id: "gemini-5h", name: "5h", window: "5h", remainingFraction: 0.9, resetTime: null, disabled: false, description: "" },
+      ],
+    },
+  ],
+};
+
+test("QuotaStore enforces 60s cooldown, concurrent dedup, and persistent cache", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-rate-"));
+  const cacheFile = path.join(tmp, "cache.json");
+  let clock = 1_700_000_000_000;
+  let calls = 0;
+
+  const instances = [
+    { id: "default", label: "Default CLI", source: "cli", geminiHome: null, configDir: tmp, exists: true },
+  ];
+
+  try {
+    const store = new QuotaStore({
+      cacheFile,
+      cooldownMs: 60_000,
+      now: () => clock,
+      runner: async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 30));
+        return MOCK_USAGE;
+      },
+    });
+
+    // Concurrent calls for the same instance spawn only once
+    const [r1, r2] = await Promise.all([
+      store.refreshInstance(instances[0]),
+      store.refreshInstance(instances[0]),
+    ]);
+    assert.equal(calls, 1);
+    assert.equal(r1.outcome, "refreshed");
+    assert.equal(r2.outcome, "refreshed");
+
+    // Immediate second attempt is blocked by cooldown
+    clock += 10_000;
+    const r3 = await store.refreshInstance(instances[0]);
+    assert.equal(r3.outcome, "cooldown");
+    assert.equal(r3.cooldownSeconds, 50);
+    assert.equal(calls, 1);
+
+    // Reload from disk cache preserves cached data and cooldown
+    const reloaded = new QuotaStore({
+      cacheFile,
+      cooldownMs: 60_000,
+      now: () => clock,
+      runner: async () => {
+        calls += 1;
+        return MOCK_USAGE;
+      },
+    });
+    const snap = reloaded.snapshot(instances);
+    assert.equal(snap[0].status, "ok");
+    assert.equal(snap[0].cooldownSeconds, 50);
+    assert.equal(snap[0].data.groups[0].buckets[0].remainingFraction, 0.9);
+
+    // After 60s passes, refresh is allowed again
+    clock += 51_000;
+    const r4 = await reloaded.refreshInstance(instances[0]);
+    assert.equal(r4.outcome, "refreshed");
+    assert.equal(calls, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respects cooldown", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-http-"));
+  const cacheFile = path.join(tmp, "cache.json");
+  let clock = 1_700_000_000_000;
+  let calls = 0;
+
+  const instances = [
+    { id: "default", label: "Default CLI", source: "cli", geminiHome: null, configDir: tmp, exists: true },
+  ];
+
+  const { server } = createApp({
+    cacheFile,
+    now: () => clock,
+    discoverInstances: () => instances,
+    runner: async () => {
+      calls += 1;
+      return MOCK_USAGE;
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const usageRes = await fetch(`${base}/api/usage`);
+    const usageJson = await usageRes.json();
+    assert.equal(usageRes.status, 200);
+    assert.equal(calls, 0);
+    assert.equal(usageJson.instances[0].status, "idle");
+
+    const ref1 = await fetch(`${base}/api/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "default" }),
+    });
+    const ref1Json = await ref1.json();
+    assert.equal(ref1Json.results[0].outcome, "refreshed");
+    assert.equal(calls, 1);
+
+    const ref2 = await fetch(`${base}/api/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "default" }),
+    });
+    const ref2Json = await ref2.json();
+    assert.equal(ref2Json.results[0].outcome, "cooldown");
+    assert.equal(calls, 1);
+  } finally {
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,192 @@
+// Pure formatting & presentation helpers for Antigravity Quota (no DOM dependencies).
+(() => {
+  const TEXT = {
+    en: {
+      title: "AGY Quota",
+      subtitle: "Cached locally · official agy usage --json only",
+      off: "Off",
+      refreshAll: "Refresh all",
+      refresh: "Refresh",
+      refreshing: "Refreshing…",
+      retry: "Retry",
+      cooldownFmt: (s) => `Wait ${s}s`,
+      defaultCliTitle: "Default CLI",
+      sourceIsolatedT3: "Isolated T3",
+      sourceIsolatedAcp: "Isolated ACP",
+      sharedWith: (names) => `Shared with ${names}`,
+      guideSummary: "Using multiple accounts? How to display them separately",
+      guideBody:
+        "These instances currently share the default sign-in (macOS Keychain). To separate them into independent cards, add AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 to each T3 Code / ACP instance's environment and sign in again.",
+      statusOk: "Cached",
+      statusIdle: "Not fetched",
+      statusCooldown: "Cooldown",
+      statusRefreshing: "Refreshing",
+      statusError: "Error",
+      statusMissing: "Missing dir",
+      lastUpdated: "Updated",
+      never: "Never fetched",
+      nextRefreshIn: "Next refresh in",
+      readyToRefresh: "Ready",
+      win5h: "5h",
+      winWeekly: "7d",
+      win5hLabel: "5-hour window",
+      winWeeklyLabel: "7-day window",
+      disabled: "Disabled",
+      resetsIn: (d) => `Resets in ${d}`,
+      resetDue: "Resetting",
+      unusedWindow: "Unused",
+      noDataYet: "No cached quota yet. Click Refresh to query agy usage --json.",
+      noInstances: "No Antigravity instances found.",
+      serviceError: "Service unreachable",
+    },
+    zh: {
+      title: "AGY 额度",
+      subtitle: "本地缓存 · 仅通过官方 agy usage --json 查询",
+      off: "关闭",
+      refreshAll: "全部刷新",
+      refresh: "刷新",
+      refreshing: "刷新中…",
+      retry: "重试",
+      cooldownFmt: (s) => `冷却 ${s}s`,
+      defaultCliTitle: "本机默认 CLI",
+      sourceIsolatedT3: "T3 独立实例",
+      sourceIsolatedAcp: "ACP 独立实例",
+      sharedWith: (names) => `共享配置 · ${names}`,
+      guideSummary: "登录了多个账号？查看如何分开独立显示",
+      guideBody:
+        "这些实例当前共用默认登录态（macOS 钥匙串）。如需拆分为独立卡片分别显示，请在对应 T3 Code / ACP 实例的环境变量中添加 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1，并在客户端内重新登录各实例即可。",
+      statusOk: "已缓存",
+      statusIdle: "未查询",
+      statusCooldown: "冷却中",
+      statusRefreshing: "刷新中",
+      statusError: "异常",
+      statusMissing: "目录缺失",
+      lastUpdated: "上次更新",
+      never: "尚未查询",
+      nextRefreshIn: "下次可刷新",
+      readyToRefresh: "可刷新",
+      win5h: "5h",
+      winWeekly: "7d",
+      win5hLabel: "5 小时窗口",
+      winWeeklyLabel: "7 天窗口",
+      disabled: "已禁用",
+      resetsIn: (d) => `${d} 后重置`,
+      resetDue: "即将重置",
+      unusedWindow: "未消耗",
+      noDataYet: "暂无本地缓存，点击「刷新」调用 agy usage --json。",
+      noInstances: "未发现 Antigravity 实例。",
+      serviceError: "无法连接本地服务",
+    },
+  };
+
+  function text(lang) {
+    return String(lang || "").toLowerCase().startsWith("zh") ? TEXT.zh : TEXT.en;
+  }
+
+  function instanceTitle(inst, lang) {
+    const t = text(lang);
+    if (inst?.id === "default") return t.defaultCliTitle;
+    return inst?.label || inst?.id || "Antigravity";
+  }
+
+  function sortBuckets(buckets) {
+    const order = { "5h": 0, weekly: 1 };
+    return [...(Array.isArray(buckets) ? buckets : [])].sort((a, b) => {
+      const oa = a?.window in order ? order[a.window] : 9;
+      const ob = b?.window in order ? order[b.window] : 9;
+      return oa - ob;
+    });
+  }
+
+  function formatPercent(fraction) {
+    if (fraction === null || fraction === undefined || Number.isNaN(Number(fraction))) {
+      return "—";
+    }
+    const pct = Math.max(0, Math.min(100, Number(fraction) * 100));
+    if (pct === 0 || pct === 100) return `${pct.toFixed(0)}%`;
+    return `${pct.toFixed(1)}%`;
+  }
+
+  function toneForFraction(fraction, disabled) {
+    if (disabled) return "disabled";
+    if (fraction === null || fraction === undefined) return "good";
+    const pct = Number(fraction) * 100;
+    if (pct < 20) return "low";
+    if (pct < 50) return "warn";
+    return "good";
+  }
+
+  function isValidResetTime(isoTime) {
+    if (!isoTime) return false;
+    const target = Date.parse(isoTime);
+    // Ignore Unix epoch 0 placeholders like "1970-01-01T00:00:00Z" returned for unused 100% windows
+    return !Number.isNaN(target) && target > 86_400_000;
+  }
+
+  function formatCountdown(isoTime, nowMs = Date.now()) {
+    if (!isValidResetTime(isoTime)) return "";
+    const target = Date.parse(isoTime);
+    const diffMs = target - nowMs;
+    if (diffMs <= 0) return "0m";
+    const totalMinutes = Math.floor(diffMs / 60_000);
+    const days = Math.floor(totalMinutes / (60 * 24));
+    const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+    const minutes = totalMinutes % 60;
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    return `${Math.max(1, minutes)}m`;
+  }
+
+  function formatUpdatedTime(isoTime, lang) {
+    const t = text(lang);
+    if (!isoTime) return t.never;
+    const d = new Date(isoTime);
+    if (Number.isNaN(d.getTime())) return t.never;
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${t.lastUpdated} ${hh}:${mm}:${ss}`;
+  }
+
+  function remainingCooldownSeconds(nextAllowedAt, nowMs = Date.now()) {
+    if (!nextAllowedAt) return 0;
+    const target = Date.parse(nextAllowedAt);
+    if (Number.isNaN(target)) return 0;
+    const diff = target - nowMs;
+    return diff > 0 ? Math.ceil(diff / 1000) : 0;
+  }
+
+  function bucketLabel(bucket, lang) {
+    const t = text(lang);
+    if (bucket.window === "5h") return t.win5hLabel;
+    if (bucket.window === "weekly") return t.winWeeklyLabel;
+    return bucket.name || bucket.window || bucket.id;
+  }
+
+  function windowTag(bucket, lang) {
+    const t = text(lang);
+    if (bucket.window === "5h") return t.win5h;
+    if (bucket.window === "weekly") return t.winWeekly;
+    return bucket.window || "?";
+  }
+
+  function stripGroupModelHint(desc) {
+    if (!desc) return "";
+    return desc.replace(/^Models within this group:\s*/i, "").trim();
+  }
+
+  globalThis.AgyQuotaView = {
+    text,
+    instanceTitle,
+    sortBuckets,
+    formatPercent,
+    toneForFraction,
+    isValidResetTime,
+    formatCountdown,
+    formatUpdatedTime,
+    remainingCooldownSeconds,
+    bucketLabel,
+    windowTag,
+    stripGroupModelHint,
+  };
+})();

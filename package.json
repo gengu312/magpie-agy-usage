@@ -1,0 +1,63 @@
+{
+  "name": "magpie-agy-usage",
+  "version": "0.3.0",
+  "description": "Lightweight, compliant Magpie sidebar page for viewing Antigravity (agy) quota usage across default CLI, T3 Code, and other ACP instances via official agy usage --json",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "page",
+    "service",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "antigravity",
+    "agy",
+    "acp",
+    "usage",
+    "quota"
+  ],
+  "author": "gengu312",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gengu312/magpie-agy-usage.git"
+  },
+  "homepage": "https://github.com/gengu312/magpie-agy-usage#readme",
+  "bugs": {
+    "url": "https://github.com/gengu312/magpie-agy-usage/issues"
+  },
+  "scripts": {
+    "start": "node service/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "magpie": {
+    "name": "AGY Quota",
+    "icon": "page/icon.svg",
+    "summary": {
+      "en": "Lightweight, read-only Antigravity (agy) quota monitor powered strictly by the official `agy usage --json` CLI.",
+      "zh": "轻量只读的 AGY 额度监控面板，严格通过官方 `agy usage --json` 查询，支持本机 CLI、T3 Code 及其他合法 ACP 多实例。"
+    },
+    "page": {
+      "title": "AGY Quota",
+      "titles": {
+        "zh": "AGY 额度",
+        "zh-TW": "AGY 額度",
+        "ja": "AGY クォータ"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 37412
+      }
+    },
+    "options": {
+      "autoRefreshMinutes": 0
+    }
+  }
+}

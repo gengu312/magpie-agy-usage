@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGY Quota</title>
+<link rel="stylesheet" href="style.css">
+<script src="view.js"></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <div class="title-wrap">
+      <h1 data-t="title">AGY Quota</h1>
+      <p class="subtitle" id="subtitle" data-t="subtitle">Cached locally · official agy CLI only</p>
+    </div>
+    <div class="actions">
+      <div class="seg" role="tablist" id="autoSeg" aria-label="Auto refresh interval">
+        <button type="button" role="tab" data-minutes="0" data-t="off">Off</button>
+        <button type="button" role="tab" data-minutes="15">15m</button>
+        <button type="button" role="tab" data-minutes="30">30m</button>
+        <button type="button" role="tab" data-minutes="60">60m</button>
+      </div>
+      <button type="button" class="btn primary" id="refreshAll" data-t="refreshAll">Refresh all</button>
+    </div>
+  </header>
+
+  <div class="notice" id="notice" hidden>
+    <span id="noticeText"></span>
+    <button type="button" class="btn small" id="retryBtn" data-t="retry">Retry</button>
+  </div>
+
+  <main class="instances" id="instances"></main>
+  <p class="empty" id="empty" hidden></p>
+</div>
+</body>
+</html>
