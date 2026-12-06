@@ -45,7 +45,15 @@
 
 ## 安装方式
 
-### 从 GitHub 安装（推荐）
+### 从 npm 安装（推荐）
+
+```bash
+magpie plugin add magpie-agy-usage
+```
+
+或使用 Magpie 快捷链接直接打开安装页：`magpie://plugin?name=magpie-agy-usage`。
+
+### 从 GitHub 安装
 
 ```bash
 magpie plugin add github:gengu312/magpie-agy-usage

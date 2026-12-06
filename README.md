@@ -45,7 +45,15 @@ To view multiple logged-in accounts as **separate independent cards**:
 
 ## Installation
 
-### From GitHub (Recommended)
+### From npm (Recommended)
+
+```bash
+magpie plugin add magpie-agy-usage
+```
+
+Or open the Magpie quick-install link: `magpie://plugin?name=magpie-agy-usage`.
+
+### From GitHub
 
 ```bash
 magpie plugin add github:gengu312/magpie-agy-usage

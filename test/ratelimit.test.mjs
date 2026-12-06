@@ -131,20 +131,34 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     assert.equal(ref2Json.results[0].outcome, "cooldown");
     assert.equal(calls, 1);
 
-    // Settings API persists viewMode and custom instance order
+    // Settings API persists viewMode, custom instance order, and hidden instances
     const setRes = await fetch(`${base}/api/settings`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ viewMode: "list", order: ["t3:b", "default"] }),
+      body: JSON.stringify({ viewMode: "list", order: ["t3:b", "default"], hidden: ["default"] }),
     });
     const setJson = await setRes.json();
     assert.equal(setRes.status, 200);
     assert.equal(setJson.viewMode, "list");
     assert.deepEqual(setJson.order, ["t3:b", "default"]);
+    assert.deepEqual(setJson.hidden, ["default"]);
 
     const usage2 = await (await fetch(`${base}/api/usage`)).json();
     assert.equal(usage2.viewMode, "list");
     assert.deepEqual(usage2.order, ["t3:b", "default"]);
+    assert.deepEqual(usage2.hidden, ["default"]);
+
+    // Refresh all skips hidden instances
+    clock += 61_000;
+    const refHidden = await fetch(`${base}/api/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instanceId: "all" }),
+    });
+    const refHiddenJson = await refHidden.json();
+    assert.equal(refHidden.status, 200);
+    assert.deepEqual(refHiddenJson.results, []);
+    assert.equal(calls, 1);
   } finally {
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });

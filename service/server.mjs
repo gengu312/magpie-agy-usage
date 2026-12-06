@@ -127,6 +127,7 @@ export function createApp(options = {}) {
         autoRefreshMinutes: store.autoRefreshMinutes,
         viewMode: store.viewMode,
         order: store.order,
+        hidden: store.hidden,
         instances: store.snapshot(instances),
       });
       return;
@@ -177,6 +178,7 @@ export function createApp(options = {}) {
         autoRefreshMinutes: store.autoRefreshMinutes,
         viewMode: store.viewMode,
         order: store.order,
+        hidden: store.hidden,
         results,
         instances: store.snapshot(instances),
       });

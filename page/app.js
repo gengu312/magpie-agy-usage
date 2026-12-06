@@ -8,6 +8,7 @@
     lang: navigator.language || "en",
     autoRefreshMinutes: 0,
     viewMode: "cards",
+    hidden: [],
     instances: [],
     loaded: false,
     error: null,
@@ -85,6 +86,40 @@
     return { cls: "badge", text: t.statusIdle };
   }
 
+  function visibleInstances() {
+    const hiddenSet = new Set(state.hidden);
+    return state.instances.filter((inst) => !hiddenSet.has(inst.id));
+  }
+
+  function hiddenInstances() {
+    const hiddenSet = new Set(state.hidden);
+    return state.instances.filter((inst) => hiddenSet.has(inst.id));
+  }
+
+  async function setHidden(nextHidden) {
+    state.hidden = [...new Set(nextHidden)];
+    render();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hidden: state.hidden }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  function hideInstance(id) {
+    if (state.hidden.includes(id)) return;
+    setHidden([...state.hidden, id]);
+  }
+
+  function showInstance(id) {
+    if (!state.hidden.includes(id)) return;
+    setHidden(state.hidden.filter((x) => x !== id));
+  }
+
   /**
    * Updates countdowns, cooldown badges, and button states in-place every second
    * without tearing down DOM nodes (preserves click targets, drag state & hover tooltips).
@@ -92,13 +127,14 @@
   function tickTimers() {
     const t = V.text(state.lang);
     const nowMs = Date.now();
+    const visible = visibleInstances();
 
-    const anyReady = state.instances.some(
+    const anyReady = visible.some(
       (inst) => inst.exists && !inst.refreshing && V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs) === 0,
     );
     $("refreshAll").disabled = !anyReady;
 
-    for (const inst of state.instances) {
+    for (const inst of visible) {
       const card = document.querySelector(`.card[data-inst-id="${CSS.escape(inst.id)}"]`);
       if (!card) continue;
 
@@ -169,10 +205,12 @@
   function render() {
     const t = V.text(state.lang);
     const nowMs = Date.now();
+    const visible = visibleInstances();
+    const hiddenList = hiddenInstances();
 
     paintControls();
 
-    const anyReady = state.instances.some(
+    const anyReady = visible.some(
       (inst) => inst.exists && !inst.refreshing && V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs) === 0,
     );
     $("refreshAll").disabled = !anyReady;
@@ -184,23 +222,23 @@
       $("notice").hidden = true;
     }
 
-    if (state.loaded && state.instances.length === 0 && !state.error) {
+    if (state.loaded && visible.length === 0 && !state.error) {
       $("empty").hidden = false;
-      $("empty").textContent = t.noInstances;
+      $("empty").textContent = hiddenList.length > 0 ? t.allHidden : t.noInstances;
     } else {
       $("empty").hidden = true;
     }
 
     const isList = state.viewMode === "list";
-    const isSingle = !isList && state.instances.length === 1;
+    const isSingle = !isList && visible.length === 1;
     document.querySelector(".shell")?.classList.toggle("single", isSingle);
     const container = $("instances");
     container.classList.toggle("single", isSingle);
     container.classList.toggle("list", isList);
 
-    const canReorder = state.instances.length > 1;
+    const canReorder = visible.length > 1;
 
-    const cards = state.instances.map((inst) => {
+    const cards = visible.map((inst) => {
       const card = document.createElement("article");
       card.className = "card";
       card.dataset.instId = inst.id;
@@ -292,6 +330,18 @@
       left.append(titleRow, meta);
       headLeft.append(left);
 
+      const headActions = document.createElement("div");
+      headActions.className = "card-head-actions";
+
+      const hideBtn = document.createElement("button");
+      hideBtn.type = "button";
+      hideBtn.className = "icon-btn";
+      hideBtn.title = t.hideItem;
+      hideBtn.setAttribute("aria-label", t.hideItem);
+      hideBtn.innerHTML =
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11M6.4 6.5a2.2 2.2 0 0 0 3.1 3.1M4.3 4.8C2.8 5.8 1.9 7.2 1.5 8c1 2.2 3.5 4 6.5 4 1.1 0 2.1-.2 3-.6M7.1 4.1c.3-.1.6-.1.9-.1 3 0 5.5 1.8 6.5 4-.4.9-1.1 1.8-2 2.5"/></svg>';
+      hideBtn.addEventListener("click", () => hideInstance(inst.id));
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn";
@@ -300,7 +350,8 @@
       btn.textContent = isRefreshing ? t.refreshing : cdSec > 0 ? t.cooldownFmt(cdSec) : t.refresh;
       btn.addEventListener("click", () => refreshOne(inst.id));
 
-      head.append(headLeft, btn);
+      headActions.append(hideBtn, btn);
+      head.append(headLeft, headActions);
       card.append(head);
 
       if (inst.error) {
@@ -427,6 +478,29 @@
     });
 
     container.replaceChildren(...cards);
+
+    const hiddenBar = $("hiddenBar");
+    if (hiddenList.length > 0) {
+      hiddenBar.hidden = false;
+      const label = document.createElement("span");
+      label.textContent = `${t.hiddenLabel} (${hiddenList.length}):`;
+      const chips = hiddenList.map((inst) => {
+        const chip = document.createElement("span");
+        chip.className = "hidden-chip";
+        const name = document.createElement("span");
+        name.textContent = V.instanceTitle(inst, state.lang);
+        const showBtn = document.createElement("button");
+        showBtn.type = "button";
+        showBtn.textContent = t.showItem;
+        showBtn.addEventListener("click", () => showInstance(inst.id));
+        chip.append(name, showBtn);
+        return chip;
+      });
+      hiddenBar.replaceChildren(label, ...chips);
+    } else {
+      hiddenBar.hidden = true;
+      hiddenBar.replaceChildren();
+    }
   }
 
   async function loadCached(retries = 0) {
@@ -439,6 +513,9 @@
       }
       if (VALID_VIEW_MODES.has(res.viewMode)) {
         state.viewMode = res.viewMode;
+      }
+      if (Array.isArray(res.hidden)) {
+        state.hidden = res.hidden;
       }
       state.loaded = true;
       state.error = null;
@@ -479,7 +556,7 @@
   }
 
   async function refreshAll() {
-    for (const inst of state.instances) {
+    for (const inst of visibleInstances()) {
       if (inst.exists && V.remainingCooldownSeconds(inst.nextAllowedAt) === 0) {
         inst.refreshing = true;
       }

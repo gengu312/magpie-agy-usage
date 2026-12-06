@@ -116,6 +116,7 @@ export class QuotaStore {
     this.autoRefreshMinutes = loaded.autoRefreshMinutes;
     this.viewMode = loaded.viewMode;
     this.order = loaded.order;
+    this.hidden = loaded.hidden;
   }
 
   #loadCache() {
@@ -130,12 +131,15 @@ export class QuotaStore {
         const order = Array.isArray(parsed.order)
           ? parsed.order.filter((id) => typeof id === "string" && id.trim())
           : [];
-        return { records, autoRefreshMinutes, viewMode, order };
+        const hidden = Array.isArray(parsed.hidden)
+          ? parsed.hidden.filter((id) => typeof id === "string" && id.trim())
+          : [];
+        return { records, autoRefreshMinutes, viewMode, order, hidden };
       }
     } catch {
       // Cache does not exist or is unreadable; start clean.
     }
-    return { records: {}, autoRefreshMinutes: 0, viewMode: "cards", order: [] };
+    return { records: {}, autoRefreshMinutes: 0, viewMode: "cards", order: [], hidden: [] };
   }
 
   #saveCache() {
@@ -151,6 +155,7 @@ export class QuotaStore {
             autoRefreshMinutes: this.autoRefreshMinutes,
             viewMode: this.viewMode,
             order: this.order,
+            hidden: this.hidden,
             records: this.records,
           },
           null,
@@ -184,11 +189,18 @@ export class QuotaStore {
       }
       this.order = [...new Set(patch.order.filter((id) => id.trim()))];
     }
+    if (patch.hidden !== undefined) {
+      if (!Array.isArray(patch.hidden) || !patch.hidden.every((id) => typeof id === "string")) {
+        throw new Error("hidden must be an array of instance IDs");
+      }
+      this.hidden = [...new Set(patch.hidden.filter((id) => id.trim()))];
+    }
     this.#saveCache();
     return {
       autoRefreshMinutes: this.autoRefreshMinutes,
       viewMode: this.viewMode,
       order: this.order,
+      hidden: this.hidden,
     };
   }
 
@@ -317,13 +329,14 @@ export class QuotaStore {
   }
 
   async refreshMany(instances, targetId) {
+    const hiddenSet = new Set(this.hidden);
     const targets =
       targetId && targetId !== "all"
         ? instances.filter((i) => i.id === targetId)
-        : instances;
+        : instances.filter((i) => !hiddenSet.has(i.id));
 
     if (targets.length === 0) {
-      return { results: [], notFound: true };
+      return { results: [], notFound: Boolean(targetId && targetId !== "all") };
     }
 
     const results = await Promise.all(targets.map((inst) => this.refreshInstance(inst)));
