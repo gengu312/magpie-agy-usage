@@ -4,6 +4,9 @@
     en: {
       title: "AGY Quota",
       subtitle: "Cached locally · official agy usage --json only",
+      viewCards: "Cards",
+      viewList: "List",
+      dragHint: "Drag to reorder",
       off: "Off",
       refreshAll: "Refresh all",
       refresh: "Refresh",
@@ -42,6 +45,9 @@
     zh: {
       title: "AGY 额度",
       subtitle: "本地缓存 · 仅通过官方 agy usage --json 查询",
+      viewCards: "卡片",
+      viewList: "列表",
+      dragHint: "拖动调整顺序",
       off: "关闭",
       refreshAll: "全部刷新",
       refresh: "刷新",

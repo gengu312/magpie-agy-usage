@@ -125,6 +125,8 @@ export function createApp(options = {}) {
         ok: true,
         cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
         autoRefreshMinutes: store.autoRefreshMinutes,
+        viewMode: store.viewMode,
+        order: store.order,
         instances: store.snapshot(instances),
       });
       return;
@@ -140,8 +142,8 @@ export function createApp(options = {}) {
       }
 
       try {
-        const autoRefreshMinutes = store.setAutoRefreshMinutes(body?.autoRefreshMinutes);
-        sendJson(res, 200, { ok: true, autoRefreshMinutes });
+        const saved = store.updateSettings(body || {});
+        sendJson(res, 200, { ok: true, ...saved });
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message });
       }
@@ -173,6 +175,8 @@ export function createApp(options = {}) {
         ok: true,
         cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
         autoRefreshMinutes: store.autoRefreshMinutes,
+        viewMode: store.viewMode,
+        order: store.order,
         results,
         instances: store.snapshot(instances),
       });

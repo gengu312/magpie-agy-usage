@@ -130,6 +130,21 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     const ref2Json = await ref2.json();
     assert.equal(ref2Json.results[0].outcome, "cooldown");
     assert.equal(calls, 1);
+
+    // Settings API persists viewMode and custom instance order
+    const setRes = await fetch(`${base}/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ viewMode: "list", order: ["t3:b", "default"] }),
+    });
+    const setJson = await setRes.json();
+    assert.equal(setRes.status, 200);
+    assert.equal(setJson.viewMode, "list");
+    assert.deepEqual(setJson.order, ["t3:b", "default"]);
+
+    const usage2 = await (await fetch(`${base}/api/usage`)).json();
+    assert.equal(usage2.viewMode, "list");
+    assert.deepEqual(usage2.order, ["t3:b", "default"]);
   } finally {
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });

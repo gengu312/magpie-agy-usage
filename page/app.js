@@ -1,17 +1,20 @@
 (() => {
   const V = globalThis.AgyQuotaView;
   const VALID_AUTO_MINUTES = new Set([0, 15, 30, 60]);
+  const VALID_VIEW_MODES = new Set(["cards", "list"]);
   const $ = (id) => document.getElementById(id);
 
   const state = {
     lang: navigator.language || "en",
     autoRefreshMinutes: 0,
+    viewMode: "cards",
     instances: [],
     loaded: false,
     error: null,
   };
 
   let autoTimer = null;
+  let draggingId = null;
 
   function applyBootTheme() {
     const m = location.hash.match(/#boot=([^&]+)/);
@@ -43,13 +46,24 @@
         el.textContent = t[key];
       }
     });
+    document.querySelectorAll("[data-t-title]").forEach((el) => {
+      const key = el.dataset.tTitle;
+      if (typeof t[key] === "string") {
+        el.title = t[key];
+      }
+    });
   }
 
-  function paintAutoSeg() {
+  function paintControls() {
     $("autoSeg")
       .querySelectorAll("button")
       .forEach((b) => {
         b.setAttribute("aria-selected", String(Number(b.dataset.minutes) === state.autoRefreshMinutes));
+      });
+    $("viewSeg")
+      .querySelectorAll("button")
+      .forEach((b) => {
+        b.setAttribute("aria-selected", String(b.dataset.view === state.viewMode));
       });
   }
 
@@ -73,7 +87,7 @@
 
   /**
    * Updates countdowns, cooldown badges, and button states in-place every second
-   * without tearing down DOM nodes (preserves click targets & hover tooltips).
+   * without tearing down DOM nodes (preserves click targets, drag state & hover tooltips).
    */
   function tickTimers() {
     const t = V.text(state.lang);
@@ -119,11 +133,44 @@
     }
   }
 
+  async function reorderInstances(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return;
+    const fromIdx = state.instances.findIndex((i) => i.id === fromId);
+    const toIdx = state.instances.findIndex((i) => i.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const next = [...state.instances];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    state.instances = next;
+    render();
+
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order: state.instances.map((i) => i.id) }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  function makeDragHandle(hintText) {
+    const handle = document.createElement("span");
+    handle.className = "drag-handle";
+    handle.title = hintText;
+    handle.setAttribute("aria-label", hintText);
+    handle.innerHTML =
+      '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="3.5" cy="2.5" r="1"/><circle cx="8.5" cy="2.5" r="1"/><circle cx="3.5" cy="6" r="1"/><circle cx="8.5" cy="6" r="1"/><circle cx="3.5" cy="9.5" r="1"/><circle cx="8.5" cy="9.5" r="1"/></svg>';
+    return handle;
+  }
+
   function render() {
     const t = V.text(state.lang);
     const nowMs = Date.now();
 
-    paintAutoSeg();
+    paintControls();
 
     const anyReady = state.instances.some(
       (inst) => inst.exists && !inst.refreshing && V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs) === 0,
@@ -144,21 +191,65 @@
       $("empty").hidden = true;
     }
 
-    const isSingle = state.instances.length === 1;
+    const isList = state.viewMode === "list";
+    const isSingle = !isList && state.instances.length === 1;
     document.querySelector(".shell")?.classList.toggle("single", isSingle);
     const container = $("instances");
     container.classList.toggle("single", isSingle);
+    container.classList.toggle("list", isList);
+
+    const canReorder = state.instances.length > 1;
 
     const cards = state.instances.map((inst) => {
       const card = document.createElement("article");
       card.className = "card";
       card.dataset.instId = inst.id;
 
+      if (canReorder) {
+        card.draggable = true;
+        card.addEventListener("dragstart", (e) => {
+          draggingId = inst.id;
+          card.classList.add("dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", inst.id);
+          }
+        });
+        card.addEventListener("dragend", () => {
+          draggingId = null;
+          card.classList.remove("dragging");
+          document.querySelectorAll(".card.drag-over").forEach((el) => el.classList.remove("drag-over"));
+        });
+        card.addEventListener("dragover", (e) => {
+          if (!draggingId || draggingId === inst.id) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          card.classList.add("drag-over");
+        });
+        card.addEventListener("dragleave", () => {
+          card.classList.remove("drag-over");
+        });
+        card.addEventListener("drop", (e) => {
+          e.preventDefault();
+          card.classList.remove("drag-over");
+          const fromId = draggingId || e.dataTransfer?.getData("text/plain");
+          if (fromId && fromId !== inst.id) {
+            reorderInstances(fromId, inst.id);
+          }
+        });
+      }
+
       const cdSec = V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs);
       const isRefreshing = Boolean(inst.refreshing);
 
       const head = document.createElement("div");
       head.className = "card-head";
+
+      const headLeft = document.createElement("div");
+      headLeft.className = "card-head-left";
+      if (canReorder) {
+        headLeft.append(makeDragHandle(t.dragHint));
+      }
 
       const left = document.createElement("div");
       const titleRow = document.createElement("div");
@@ -199,6 +290,7 @@
       meta.textContent = `${updatedStr} · ${cdStr}`;
 
       left.append(titleRow, meta);
+      headLeft.append(left);
 
       const btn = document.createElement("button");
       btn.type = "button";
@@ -208,7 +300,7 @@
       btn.textContent = isRefreshing ? t.refreshing : cdSec > 0 ? t.cooldownFmt(cdSec) : t.refresh;
       btn.addEventListener("click", () => refreshOne(inst.id));
 
-      head.append(left, btn);
+      head.append(headLeft, btn);
       card.append(head);
 
       if (inst.error) {
@@ -345,6 +437,9 @@
         state.autoRefreshMinutes = Number(res.autoRefreshMinutes);
         resetAutoTimer();
       }
+      if (VALID_VIEW_MODES.has(res.viewMode)) {
+        state.viewMode = res.viewMode;
+      }
       state.loaded = true;
       state.error = null;
       render();
@@ -422,12 +517,26 @@
   async function saveAutoOption(minutes) {
     state.autoRefreshMinutes = VALID_AUTO_MINUTES.has(minutes) ? minutes : 0;
     resetAutoTimer();
-    paintAutoSeg();
+    paintControls();
     try {
       await apiFetch("settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ autoRefreshMinutes: state.autoRefreshMinutes }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  async function saveViewMode(mode) {
+    state.viewMode = VALID_VIEW_MODES.has(mode) ? mode : "cards";
+    render();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewMode: state.viewMode }),
       });
     } catch {
       // best-effort persistence
@@ -446,9 +555,16 @@
       if (mins === state.autoRefreshMinutes) return;
       saveAutoOption(mins);
     });
+    $("viewSeg").addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      const mode = btn.dataset.view;
+      if (!mode || mode === state.viewMode) return;
+      saveViewMode(mode);
+    });
 
     applyI18n();
-    paintAutoSeg();
+    paintControls();
     await loadCached(2);
 
     // Update cooldown & reset countdowns in-place once per second (no DOM rebuilds, no network calls)

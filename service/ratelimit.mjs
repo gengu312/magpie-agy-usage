@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_COOLDOWN_MS = 60_000;
 export const ALLOWED_AUTO_REFRESH_MINUTES = new Set([0, 15, 30, 60]);
+export const ALLOWED_VIEW_MODES = new Set(["cards", "list"]);
 export const CLI_TIMEOUT_MS = 20_000;
 
 export function getDataDir() {
@@ -113,6 +114,8 @@ export class QuotaStore {
     const loaded = this.#loadCache();
     this.records = loaded.records;
     this.autoRefreshMinutes = loaded.autoRefreshMinutes;
+    this.viewMode = loaded.viewMode;
+    this.order = loaded.order;
   }
 
   #loadCache() {
@@ -123,12 +126,16 @@ export class QuotaStore {
         const records = parsed.records && typeof parsed.records === "object" ? parsed.records : {};
         const mins = Number(parsed.autoRefreshMinutes);
         const autoRefreshMinutes = ALLOWED_AUTO_REFRESH_MINUTES.has(mins) ? mins : 0;
-        return { records, autoRefreshMinutes };
+        const viewMode = ALLOWED_VIEW_MODES.has(parsed.viewMode) ? parsed.viewMode : "cards";
+        const order = Array.isArray(parsed.order)
+          ? parsed.order.filter((id) => typeof id === "string" && id.trim())
+          : [];
+        return { records, autoRefreshMinutes, viewMode, order };
       }
     } catch {
       // Cache does not exist or is unreadable; start clean.
     }
-    return { records: {}, autoRefreshMinutes: 0 };
+    return { records: {}, autoRefreshMinutes: 0, viewMode: "cards", order: [] };
   }
 
   #saveCache() {
@@ -142,6 +149,8 @@ export class QuotaStore {
             version: 1,
             updatedAt: new Date(this.now()).toISOString(),
             autoRefreshMinutes: this.autoRefreshMinutes,
+            viewMode: this.viewMode,
+            order: this.order,
             records: this.records,
           },
           null,
@@ -155,14 +164,46 @@ export class QuotaStore {
     }
   }
 
-  setAutoRefreshMinutes(minutes) {
-    const mins = Number(minutes);
-    if (!ALLOWED_AUTO_REFRESH_MINUTES.has(mins)) {
-      throw new Error("autoRefreshMinutes must be 0, 15, 30, or 60");
+  updateSettings(patch = {}) {
+    if (patch.autoRefreshMinutes !== undefined) {
+      const mins = Number(patch.autoRefreshMinutes);
+      if (!ALLOWED_AUTO_REFRESH_MINUTES.has(mins)) {
+        throw new Error("autoRefreshMinutes must be 0, 15, 30, or 60");
+      }
+      this.autoRefreshMinutes = mins;
     }
-    this.autoRefreshMinutes = mins;
+    if (patch.viewMode !== undefined) {
+      if (!ALLOWED_VIEW_MODES.has(patch.viewMode)) {
+        throw new Error("viewMode must be 'cards' or 'list'");
+      }
+      this.viewMode = patch.viewMode;
+    }
+    if (patch.order !== undefined) {
+      if (!Array.isArray(patch.order) || !patch.order.every((id) => typeof id === "string")) {
+        throw new Error("order must be an array of instance IDs");
+      }
+      this.order = [...new Set(patch.order.filter((id) => id.trim()))];
+    }
     this.#saveCache();
-    return this.autoRefreshMinutes;
+    return {
+      autoRefreshMinutes: this.autoRefreshMinutes,
+      viewMode: this.viewMode,
+      order: this.order,
+    };
+  }
+
+  setAutoRefreshMinutes(minutes) {
+    return this.updateSettings({ autoRefreshMinutes: minutes }).autoRefreshMinutes;
+  }
+
+  sortByOrder(instances) {
+    if (!this.order.length) return instances;
+    const rank = new Map(this.order.map((id, idx) => [id, idx]));
+    return [...instances].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
+      const rb = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
   }
 
   getCooldownRemainingMs(instanceId) {
@@ -174,7 +215,7 @@ export class QuotaStore {
 
   snapshot(instances) {
     const nowMs = this.now();
-    return instances.map((inst) => {
+    return this.sortByOrder(instances).map((inst) => {
       const rec = this.records[inst.id] || null;
       const cooldownRemainingMs = this.getCooldownRemainingMs(inst.id);
       const refreshing = this.inFlight.has(inst.id);
