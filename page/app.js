@@ -290,19 +290,21 @@
       }
 
       const left = document.createElement("div");
-      const titleRow = document.createElement("div");
-      titleRow.className = "card-title-row";
+      left.className = "card-head-main";
 
       const title = document.createElement("h2");
       title.className = "card-title";
       title.textContent = V.instanceTitle(inst, state.lang);
-      titleRow.append(title);
+      title.title = title.textContent;
+
+      const badgesRow = document.createElement("div");
+      badgesRow.className = "card-badges";
 
       if (inst.isolated) {
         const isoBadge = document.createElement("span");
         isoBadge.className = "badge";
         isoBadge.textContent = inst.source === "acp" ? t.sourceIsolatedAcp : t.sourceIsolatedT3;
-        titleRow.append(isoBadge);
+        badgesRow.append(isoBadge);
       }
 
       if (Array.isArray(inst.sharedWith) && inst.sharedWith.length > 0) {
@@ -310,7 +312,7 @@
         const sharedBadge = document.createElement("span");
         sharedBadge.className = "badge shared";
         sharedBadge.textContent = t.sharedWith(names);
-        titleRow.append(sharedBadge);
+        badgesRow.append(sharedBadge);
       }
 
       const statusBadge = document.createElement("span");
@@ -318,7 +320,7 @@
       const s = computeStatusBadge(inst, cdSec, t);
       statusBadge.className = s.cls;
       statusBadge.textContent = s.text;
-      titleRow.append(statusBadge);
+      badgesRow.append(statusBadge);
 
       const meta = document.createElement("div");
       meta.className = "card-meta";
@@ -327,7 +329,7 @@
       const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
       meta.textContent = `${updatedStr} · ${cdStr}`;
 
-      left.append(titleRow, meta);
+      left.append(title, badgesRow, meta);
       headLeft.append(left);
 
       const headActions = document.createElement("div");
@@ -416,7 +418,9 @@
             const tone = V.toneForFraction(bucket.remainingFraction, bucket.disabled);
             const pctEl = document.createElement("span");
             pctEl.className = `pct ${tone}`;
-            pctEl.textContent = bucket.disabled ? t.disabled : V.formatPercent(bucket.remainingFraction);
+            pctEl.textContent = bucket.disabled
+              ? V.disabledLabel(bucket, group, state.lang)
+              : V.formatPercent(bucket.remainingFraction);
 
             values.append(pctEl);
 

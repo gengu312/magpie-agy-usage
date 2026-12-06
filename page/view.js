@@ -38,7 +38,8 @@
       winWeekly: "7d",
       win5hLabel: "5-hour window",
       winWeeklyLabel: "7-day window",
-      disabled: "Disabled",
+      disabled: "N/A",
+      disabledWeeklyHit: "Weekly limit hit",
       resetsIn: (d) => `Resets in ${d}`,
       resetDue: "Resetting",
       unusedWindow: "Unused",
@@ -83,7 +84,8 @@
       winWeekly: "7d",
       win5hLabel: "5 小时窗口",
       winWeeklyLabel: "7 天窗口",
-      disabled: "已禁用",
+      disabled: "暂不适用",
+      disabledWeeklyHit: "周额度已用尽",
       resetsIn: (d) => `${d} 后重置`,
       resetDue: "即将重置",
       unusedWindow: "未消耗",
@@ -184,6 +186,17 @@
     return bucket.window || "?";
   }
 
+  function disabledLabel(bucket, group, lang) {
+    const t = text(lang);
+    const desc = String(bucket?.description || "").toLowerCase();
+    const weeklyZero = Array.isArray(group?.buckets) &&
+      group.buckets.some((b) => b?.window === "weekly" && !b?.disabled && Number(b?.remainingFraction) === 0);
+    if (desc.includes("weekly limit") || weeklyZero) {
+      return t.disabledWeeklyHit;
+    }
+    return t.disabled;
+  }
+
   function stripGroupModelHint(desc) {
     if (!desc) return "";
     return desc.replace(/^Models within this group:\s*/i, "").trim();
@@ -201,6 +214,7 @@
     remainingCooldownSeconds,
     bucketLabel,
     windowTag,
+    disabledLabel,
     stripGroupModelHint,
   };
 })();

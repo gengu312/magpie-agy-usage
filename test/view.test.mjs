@@ -30,4 +30,13 @@ test("sortBuckets places 5h before weekly and instanceTitle localizes default CL
   assert.deepEqual(sorted.map((b) => b.window), ["5h", "weekly"]);
   assert.equal(V.instanceTitle({ id: "default", label: "Default CLI" }, "zh-CN"), "本机默认 CLI");
   assert.equal(V.instanceTitle({ id: "t3:work", label: "Work" }, "zh-CN"), "Work");
+  assert.equal(
+    V.disabledLabel(
+      { window: "5h", disabled: true, description: "You have hit your weekly limit" },
+      { buckets: [{ window: "weekly", remainingFraction: 0 }] },
+      "zh-CN",
+    ),
+    "周额度已用尽",
+  );
+  assert.equal(V.disabledLabel({ window: "5h", disabled: true, description: "" }, { buckets: [] }, "zh-CN"), "暂不适用");
 });
