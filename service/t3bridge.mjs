@@ -5,7 +5,7 @@ import path from "node:path";
 
 export const T3_SOURCE_KEY = "magpie-agy-usage";
 export const T3_QUOTAS_PATH = "/v1/t3/quotas";
-export const ALLOWED_T3_SIDEBAR_MODES = new Set(["all-mark-active", "per-instance"]);
+export const ALLOWED_T3_SIDEBAR_MODES = new Set(["all-mark-active", "others-only", "per-instance"]);
 
 export function resolveT3SettingsPath(options = {}) {
   if (options.t3SettingsPath) return options.t3SettingsPath;
@@ -63,9 +63,9 @@ export function normalizeInstanceFilter(raw) {
 
 function classifyGroup(group) {
   const name = String(group?.name || "").toLowerCase();
-  if (name.includes("gemini")) return { key: "gemini", shortName: "Gemini" };
-  if (name.includes("claude") || name.includes("gpt")) return { key: "claude", shortName: "Claude" };
-  return { key: "other", shortName: String(group?.name || "Model").trim() || "Model" };
+  if (name.includes("gemini")) return { key: "gemini", shortName: "Gem" };
+  if (name.includes("claude") || name.includes("gpt")) return { key: "claude", shortName: "Cld" };
+  return { key: "other", shortName: String(group?.name || "Model").trim().slice(0, 6) || "Model" };
 }
 
 function isValidResetTime(iso) {
@@ -180,16 +180,20 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
 
   const accounts = [];
 
-  if (sidebarMode === "all-mark-active" && t3Targets.length > 0) {
+  if ((sidebarMode === "all-mark-active" || sidebarMode === "others-only") && t3Targets.length > 0) {
     for (const { t3Id, ownerInst } of t3Targets) {
       const activeName = resolveDisplayName(ownerInst, aliases);
-      const ordered = [ownerInst, ...visible.filter((i) => i.id !== ownerInst.id)];
+      const ordered =
+        sidebarMode === "others-only"
+          ? visible.filter((i) => i.id !== ownerInst.id)
+          : [ownerInst, ...visible.filter((i) => i.id !== ownerInst.id)];
       const windows = [];
 
       for (const inst of ordered) {
         const isCurrent = inst.id === ownerInst.id;
         const name = resolveDisplayName(inst, aliases);
-        const prefix = isCurrent ? `★ ${name}` : name;
+        const prefix =
+          sidebarMode === "others-only" ? name : isCurrent ? `● ${name}` : `○ ${name}`;
         const instWindows = buildWindowsForInstance(inst, {
           filter: filters[inst.id],
           prefix,

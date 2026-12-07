@@ -189,7 +189,7 @@
   }
 
   async function saveT3Mode(mode) {
-    if (mode !== "all-mark-active" && mode !== "per-instance") return;
+    if (mode !== "all-mark-active" && mode !== "others-only" && mode !== "per-instance") return;
     state.t3.sidebarMode = mode;
     renderT3Panel();
     try {
@@ -749,6 +749,7 @@
     modeSeg.setAttribute("role", "tablist");
     for (const [mVal, mLabel] of [
       ["all-mark-active", t.t3ModeAll],
+      ["others-only", t.t3ModeOthers],
       ["per-instance", t.t3ModePer],
     ]) {
       const b = document.createElement("button");
