@@ -6,6 +6,7 @@ import path from "node:path";
 export const T3_SOURCE_KEY = "magpie-agy-usage";
 export const T3_QUOTAS_PATH = "/v1/t3/quotas";
 export const ALLOWED_T3_SIDEBAR_MODES = new Set(["all-mark-active", "others-only", "per-instance"]);
+export const ALLOWED_T3_SORT_MODES = new Set(["by-window", "by-model"]);
 
 export function resolveT3SettingsPath(options = {}) {
   if (options.t3SettingsPath) return options.t3SettingsPath;
@@ -90,7 +91,7 @@ function resolveDisplayName(inst, aliases = {}) {
   return inst.label || inst.id;
 }
 
-function buildWindowsForInstance(inst, { filter, prefix = "", idPrefix = "" }) {
+function buildWindowsForInstance(inst, { filter, prefix = "", idPrefix = "", sortBy = "by-window" }) {
   const groups = Array.isArray(inst?.data?.groups) ? inst.data.groups : [];
   const f = normalizeInstanceFilter(filter);
   const windows = [];
@@ -131,6 +132,11 @@ function buildWindowsForInstance(inst, { filter, prefix = "", idPrefix = "" }) {
     }
   }
 
+  if (sortBy === "by-window" && windows.length > 1) {
+    const rank = { session: 0, weekly: 1, other: 2 };
+    windows.sort((a, b) => (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9));
+  }
+
   return windows;
 }
 
@@ -155,6 +161,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
   const sidebarMode = ALLOWED_T3_SIDEBAR_MODES.has(options.sidebarMode)
     ? options.sidebarMode
     : "all-mark-active";
+  const sortBy = ALLOWED_T3_SORT_MODES.has(options.sortBy) ? options.sortBy : "by-window";
 
   const visible = (Array.isArray(instancesSnapshot) ? instancesSnapshot : []).filter(
     (inst) => inst && !hiddenSet.has(inst.id),
@@ -198,6 +205,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           filter: filters[inst.id],
           prefix,
           idPrefix: `${t3Id}:${inst.id}:`,
+          sortBy,
         });
         windows.push(...instWindows);
       }
@@ -222,6 +230,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
       filter: filters[inst.id],
       prefix: "",
       idPrefix: `${inst.id}:`,
+      sortBy,
     });
     if (windows.length === 0) continue;
 

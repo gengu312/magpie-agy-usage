@@ -99,15 +99,17 @@ test("buildT3QuotaResponse all-mark-active marks active instance, applies aliase
   const acc1 = res.accounts[0];
   assert.equal(acc1.providerInstanceId, "antigravity");
   assert.equal(acc1.label, "主力");
-  // Main has 4 windows (Gemini 5h/7d + Claude 5h/7d), Backup has 1 window (Gemini 5h only)
+  // Main has 4 windows (default by-window: Gemini 5h, Claude 5h, Gemini 7d, Claude 7d), Backup has 1 window (Gemini 5h only)
   assert.equal(acc1.windows.length, 5);
   assert.equal(acc1.windows[0].label, "● 主力 · Gemini 5h");
   assert.equal(acc1.windows[0].kind, "session");
   assert.equal(acc1.windows[0].usedPercent, 40);
   assert.equal(acc1.windows[0].resetsAt, "2026-12-07T16:00:00Z");
-  // Epoch 0 reset time should be omitted
-  assert.equal(acc1.windows[2].label, "● 主力 · Claude 5h");
-  assert.equal(acc1.windows[2].resetsAt, undefined);
+  // Epoch 0 reset time should be omitted (Claude 5h is index 1 under by-window)
+  assert.equal(acc1.windows[1].label, "● 主力 · Claude 5h");
+  assert.equal(acc1.windows[1].resetsAt, undefined);
+  assert.equal(acc1.windows[2].label, "● 主力 · Gemini 7d");
+  assert.equal(acc1.windows[3].label, "● 主力 · Claude 7d");
   // Backup appears after Main with equal-width hollow dot, and with Claude & 7d filtered out
   assert.equal(acc1.windows[4].label, "○ 备用 · Gemini 5h");
   assert.equal(acc1.windows[4].usedPercent, 10);
@@ -118,6 +120,18 @@ test("buildT3QuotaResponse all-mark-active marks active instance, applies aliase
   assert.equal(acc2.label, "备用");
   assert.equal(acc2.windows[0].label, "● 备用 · Gemini 5h");
   assert.equal(acc2.windows[1].label, "○ 主力 · Gemini 5h");
+
+  // Explicit by-model ordering
+  const byModel = buildT3QuotaResponse(sampleSnapshot, {
+    hidden: ["default"],
+    aliases: { "t3:antigravity": "主力" },
+    sidebarMode: "per-instance",
+    sortBy: "by-model",
+  });
+  assert.deepEqual(
+    byModel.accounts[0].windows.map((w) => w.label),
+    ["Gemini 5h", "Gemini 7d", "Claude 5h", "Claude 7d"],
+  );
 });
 
 test("buildT3QuotaResponse others-only mode excludes the active instance to avoid duplicating native rows", () => {

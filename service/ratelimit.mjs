@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { parseUsageOutput } from "./parser.mjs";
 import {
   ALLOWED_T3_SIDEBAR_MODES,
+  ALLOWED_T3_SORT_MODES,
   generateManagementKey,
   normalizeInstanceFilter,
 } from "./t3bridge.mjs";
@@ -158,6 +159,7 @@ export class QuotaStore {
         const sidebarMode = ALLOWED_T3_SIDEBAR_MODES.has(rawT3.sidebarMode)
           ? rawT3.sidebarMode
           : "all-mark-active";
+        const sortBy = ALLOWED_T3_SORT_MODES.has(rawT3.sortBy) ? rawT3.sortBy : "by-window";
         const instanceFilters = {};
         if (rawT3.instanceFilters && typeof rawT3.instanceFilters === "object") {
           for (const [k, v] of Object.entries(rawT3.instanceFilters)) {
@@ -173,7 +175,7 @@ export class QuotaStore {
           order,
           hidden,
           aliases,
-          t3: { managementKey, sidebarMode, instanceFilters },
+          t3: { managementKey, sidebarMode, sortBy, instanceFilters },
           needsSave: !hasKey,
         };
       }
@@ -190,6 +192,7 @@ export class QuotaStore {
       t3: {
         managementKey: generateManagementKey(),
         sidebarMode: "all-mark-active",
+        sortBy: "by-window",
         instanceFilters: {},
       },
       needsSave: true,
@@ -273,9 +276,15 @@ export class QuotaStore {
       }
       if (patch.t3.sidebarMode !== undefined) {
         if (!ALLOWED_T3_SIDEBAR_MODES.has(patch.t3.sidebarMode)) {
-          throw new Error("t3.sidebarMode must be 'all-mark-active' or 'per-instance'");
+          throw new Error("t3.sidebarMode must be 'all-mark-active', 'others-only', or 'per-instance'");
         }
         this.t3.sidebarMode = patch.t3.sidebarMode;
+      }
+      if (patch.t3.sortBy !== undefined) {
+        if (!ALLOWED_T3_SORT_MODES.has(patch.t3.sortBy)) {
+          throw new Error("t3.sortBy must be 'by-window' or 'by-model'");
+        }
+        this.t3.sortBy = patch.t3.sortBy;
       }
       if (patch.t3.instanceFilters !== undefined) {
         if (
@@ -307,6 +316,7 @@ export class QuotaStore {
       aliases: this.aliases,
       t3: {
         sidebarMode: this.t3.sidebarMode,
+        sortBy: this.t3.sortBy,
         instanceFilters: this.t3.instanceFilters,
       },
     };

@@ -12,6 +12,7 @@
     aliases: {},
     t3: {
       sidebarMode: "all-mark-active",
+      sortBy: "by-window",
       instanceFilters: {},
     },
     t3Status: null,
@@ -197,6 +198,21 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ t3: { sidebarMode: mode } }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  async function saveT3Sort(sortBy) {
+    if (sortBy !== "by-window" && sortBy !== "by-model") return;
+    state.t3.sortBy = sortBy;
+    renderT3Panel();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ t3: { sortBy } }),
       });
     } catch {
       // best-effort persistence
@@ -761,6 +777,22 @@
       modeSeg.append(b);
     }
 
+    const sortSeg = document.createElement("div");
+    sortSeg.className = "seg";
+    sortSeg.setAttribute("role", "tablist");
+    for (const [sVal, sLabel] of [
+      ["by-window", t.t3SortWindow],
+      ["by-model", t.t3SortModel],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String((state.t3.sortBy || "by-window") === sVal));
+      b.textContent = sLabel;
+      b.addEventListener("click", () => saveT3Sort(sVal));
+      sortSeg.append(b);
+    }
+
     const wireBtn = document.createElement("button");
     wireBtn.type = "button";
     wireBtn.className = wired ? "btn small" : "btn small primary";
@@ -768,7 +800,7 @@
     wireBtn.disabled = st?.settingsFound === false;
     wireBtn.addEventListener("click", () => (wired ? unwireT3() : wireT3()));
 
-    controls.append(modeSeg, wireBtn);
+    controls.append(modeSeg, sortSeg, wireBtn);
     head.append(titleWrap, controls);
 
     const hint = document.createElement("p");
@@ -840,6 +872,7 @@
       }
       if (res.t3 && typeof res.t3 === "object") {
         if (res.t3.sidebarMode) state.t3.sidebarMode = res.t3.sidebarMode;
+        if (res.t3.sortBy) state.t3.sortBy = res.t3.sortBy;
         if (res.t3.instanceFilters && typeof res.t3.instanceFilters === "object") {
           state.t3.instanceFilters = { ...res.t3.instanceFilters };
         }

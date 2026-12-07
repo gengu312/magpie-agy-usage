@@ -130,6 +130,7 @@ export function createApp(options = {}) {
         hidden: store.hidden,
         aliases: store.aliases,
         sidebarMode: store.t3.sidebarMode,
+        sortBy: store.t3.sortBy,
         instanceFilters: store.t3.instanceFilters,
       });
       sendJson(res, 200, payload);
@@ -182,6 +183,7 @@ export function createApp(options = {}) {
         ...status,
         managementKey: store.t3.managementKey,
         sidebarMode: store.t3.sidebarMode,
+        sortBy: store.t3.sortBy,
       });
       return;
     }
