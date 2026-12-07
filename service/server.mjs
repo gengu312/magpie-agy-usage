@@ -89,7 +89,7 @@ export function createApp(options = {}) {
       runner: options.runner,
     });
 
-  const server = http.createServer(async (req, res) => {
+  const requestHandler = async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
@@ -186,38 +186,154 @@ export function createApp(options = {}) {
     }
 
     sendJson(res, 404, { ok: false, error: "Not found" });
-  });
+  };
 
-  return { server, store };
+  const server = http.createServer(requestHandler);
+  return { server, store, createServer: () => http.createServer(requestHandler) };
 }
 
-export function startService(options = {}) {
-  const port = Number(options.port ?? (process.env.MAGPIE_PAGE_PORT || process.env.PORT || DEFAULT_PORT));
-  const host = options.host || process.env.HOST || "127.0.0.1";
-  const { server, store } = createApp(options);
-
+function tryListen(server, port, host, unref) {
   return new Promise((resolve, reject) => {
     const onError = (err) => {
-      if (err && err.code === "EADDRINUSE" && options.quiet) {
-        // Another instance (or standalone dev process) already owns this loopback port.
-        resolve({ server: null, store, reused: true });
-        return;
-      }
       reject(err);
     };
-
     server.once("error", onError);
     server.listen(port, host, () => {
       server.off("error", onError);
-      if (options.unref && typeof server.unref === "function") {
+      if (unref && typeof server.unref === "function") {
         server.unref();
       }
-      if (!options.quiet) {
-        console.log(`magpie-agy-usage service listening on http://${host}:${port}`);
-      }
-      resolve({ server, store, reused: false });
+      const address = server.address();
+      const boundPort = typeof address === "object" && address ? address.port : port;
+      resolve(boundPort);
     });
   });
+}
+
+const DEFAULT_RETRY_DELAY_MS = 250;
+const DEFAULT_SLOW_RETRY_DELAY_MS = 2000;
+const DEFAULT_FAST_BIND_ATTEMPTS = 40;
+
+export async function startService(options = {}) {
+  const port = Number(options.port ?? (process.env.MAGPIE_PAGE_PORT || process.env.PORT || DEFAULT_PORT));
+  const host = options.host || process.env.HOST || "127.0.0.1";
+  const retryOnBusy = options.retryOnBusy ?? Boolean(options.quiet);
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const slowRetryDelayMs = options.slowRetryDelayMs ?? DEFAULT_SLOW_RETRY_DELAY_MS;
+  const fastBindAttempts = options.fastBindAttempts ?? DEFAULT_FAST_BIND_ATTEMPTS;
+  const maxBindAttempts = options.maxBindAttempts ?? Number.POSITIVE_INFINITY;
+
+  const { server: initialServer, store, createServer } = createApp(options);
+  let activeServer = initialServer;
+  let boundPort = null;
+
+  const closeActive = () =>
+    new Promise((resolve) => {
+      if (!activeServer || !activeServer.listening) {
+        resolve();
+        return;
+      }
+      activeServer.close(() => resolve());
+    });
+
+  try {
+    boundPort = await tryListen(activeServer, port, host, options.unref);
+    if (!options.quiet) {
+      console.log(`magpie-agy-usage service listening on http://${host}:${boundPort}`);
+    } else {
+      console.error(`[magpie-agy-usage] listening on http://${host}:${boundPort}`);
+    }
+    return {
+      server: activeServer,
+      store,
+      port: boundPort,
+      reused: false,
+      listening: true,
+      ready: Promise.resolve(boundPort),
+      close: closeActive,
+    };
+  } catch (err) {
+    if (!err || err.code !== "EADDRINUSE" || !retryOnBusy || port === 0) {
+      throw err;
+    }
+
+    // Magpie plugin-host performs rolling restarts: the new host starts before
+    // the previous host exits and releases the loopback port. Return immediately
+    // so the new host finishes startup, then take over the port as soon as the
+    // previous host closes.
+    activeServer = null;
+    let cancelled = false;
+    let pendingTimer = null;
+    let wakeSleep = null;
+
+    const sleepRetry = (ms) =>
+      new Promise((resolve) => {
+        wakeSleep = resolve;
+        pendingTimer = setTimeout(() => {
+          pendingTimer = null;
+          wakeSleep = null;
+          resolve();
+        }, ms);
+        if (typeof pendingTimer.unref === "function") {
+          pendingTimer.unref();
+        }
+      });
+
+    const ready = (async () => {
+      let warned = false;
+      for (let attempt = 1; attempt <= maxBindAttempts && !cancelled; attempt += 1) {
+        const delay = attempt > fastBindAttempts ? slowRetryDelayMs : retryDelayMs;
+        if (attempt === fastBindAttempts + 1 && !warned) {
+          warned = true;
+          console.error(
+            `[magpie-agy-usage] port ${host}:${port} still busy (rolling restart?), waiting to take over...`,
+          );
+        }
+        await sleepRetry(delay);
+        if (cancelled) return null;
+        try {
+          const candidate = createServer();
+          boundPort = await tryListen(candidate, port, host, options.unref);
+          activeServer = candidate;
+          console.error(`[magpie-agy-usage] took over http://${host}:${boundPort}`);
+          return boundPort;
+        } catch (retryErr) {
+          if (!retryErr || retryErr.code !== "EADDRINUSE") {
+            throw retryErr;
+          }
+        }
+      }
+      return null;
+    })();
+
+    return {
+      get server() {
+        return activeServer;
+      },
+      store,
+      get port() {
+        return boundPort;
+      },
+      reused: true,
+      get listening() {
+        return Boolean(activeServer && activeServer.listening);
+      },
+      ready,
+      close: async () => {
+        cancelled = true;
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          pendingTimer = null;
+        }
+        if (wakeSleep) {
+          const wake = wakeSleep;
+          wakeSleep = null;
+          wake();
+        }
+        await closeActive();
+      },
+    };
+  }
 }
 
 const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;

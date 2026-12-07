@@ -4,13 +4,23 @@
 
 import { DEFAULT_PORT, startService } from "./service/server.mjs";
 
-let started = false;
+let started = null;
 
 export const AgyQuotaService = async () => {
   if (!started) {
-    started = true;
     const port = Number(process.env.MAGPIE_PAGE_PORT || process.env.PORT || DEFAULT_PORT);
-    await startService({ port, host: "127.0.0.1", unref: true, quiet: true });
+    started = startService({
+      port,
+      host: "127.0.0.1",
+      unref: true,
+      quiet: true,
+      retryOnBusy: true,
+    }).catch((err) => {
+      console.error("[magpie-agy-usage] failed to start:", err?.message || err);
+      started = null;
+      return null;
+    });
   }
+  await started;
   return {};
 };
