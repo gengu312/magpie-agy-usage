@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  buildT3QuotaResponse,
+  readT3WireStatus,
+  T3_SOURCE_KEY,
+  unwireT3CodeSource,
+  wireT3CodeSource,
+} from "../service/t3bridge.mjs";
+import { startService } from "../service/server.mjs";
+
+const sampleSnapshot = [
+  {
+    id: "t3:antigravity",
+    instanceId: "antigravity",
+    label: "Antigravity (antigravity)",
+    source: "t3",
+    data: {
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            { id: "g5", window: "5h", remainingFraction: 0.6, resetTime: "2026-12-07T16:00:00Z", disabled: false },
+            { id: "g7", window: "weekly", remainingFraction: 0.8, resetTime: "2026-12-13T16:00:00Z", disabled: false },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [
+            { id: "c5", window: "5h", remainingFraction: 1, resetTime: "1970-01-01T00:00:00Z", disabled: false },
+            { id: "c7", window: "weekly", remainingFraction: 1, resetTime: "1970-01-01T00:00:00Z", disabled: false },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    id: "t3:antigravity_2",
+    instanceId: "antigravity_2",
+    label: "Antigravity (antigravity_2)",
+    source: "t3",
+    data: {
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            { id: "g5", window: "5h", remainingFraction: 0.9, resetTime: "2026-12-07T18:00:00Z", disabled: false },
+            { id: "g7", window: "weekly", remainingFraction: 0.95, resetTime: "2026-12-14T00:00:00Z", disabled: false },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          buckets: [
+            { id: "c5", window: "5h", remainingFraction: 0, resetTime: "2026-12-12T00:00:00Z", disabled: true },
+            { id: "c7", window: "weekly", remainingFraction: 0, resetTime: "2026-12-12T00:00:00Z", disabled: false },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    id: "default",
+    instanceId: null,
+    label: "Default CLI",
+    source: "cli",
+    data: {
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            { id: "g5", window: "5h", remainingFraction: 0.5, resetTime: "2026-12-07T16:00:00Z", disabled: false },
+          ],
+        },
+      ],
+    },
+  },
+];
+
+test("buildT3QuotaResponse all-mark-active marks active instance, applies aliases, filters, and hidden", () => {
+  const res = buildT3QuotaResponse(sampleSnapshot, {
+    hidden: ["default"],
+    aliases: {
+      "t3:antigravity": "主力",
+      "t3:antigravity_2": "备用",
+    },
+    sidebarMode: "all-mark-active",
+    instanceFilters: {
+      "t3:antigravity_2": { gemini: true, claude: false, win5h: true, win7d: false },
+    },
+  });
+
+  assert.equal(res.version, 1);
+  assert.equal(res.accounts.length, 2);
+
+  // Perspective 1: antigravity active
+  const acc1 = res.accounts[0];
+  assert.equal(acc1.providerInstanceId, "antigravity");
+  assert.equal(acc1.label, "主力");
+  // Main has 4 windows (Gemini 5h/7d + Claude 5h/7d), Backup has 1 window (Gemini 5h only)
+  assert.equal(acc1.windows.length, 5);
+  assert.equal(acc1.windows[0].label, "★ 主力 · Gemini 5h");
+  assert.equal(acc1.windows[0].kind, "session");
+  assert.equal(acc1.windows[0].usedPercent, 40);
+  assert.equal(acc1.windows[0].resetsAt, "2026-12-07T16:00:00Z");
+  // Epoch 0 reset time should be omitted
+  assert.equal(acc1.windows[2].label, "★ 主力 · Claude 5h");
+  assert.equal(acc1.windows[2].resetsAt, undefined);
+  // Backup appears after Main, without star, and with Claude & 7d filtered out
+  assert.equal(acc1.windows[4].label, "备用 · Gemini 5h");
+  assert.equal(acc1.windows[4].usedPercent, 10);
+
+  // Perspective 2: antigravity_2 active
+  const acc2 = res.accounts[1];
+  assert.equal(acc2.providerInstanceId, "antigravity_2");
+  assert.equal(acc2.label, "备用");
+  assert.equal(acc2.windows[0].label, "★ 备用 · Gemini 5h");
+  assert.equal(acc2.windows[1].label, "主力 · Gemini 5h");
+});
+
+test("buildT3QuotaResponse per-instance mode isolates each T3 instance cleanly", () => {
+  const res = buildT3QuotaResponse(sampleSnapshot, {
+    hidden: ["default"],
+    aliases: { "t3:antigravity": "Main" },
+    sidebarMode: "per-instance",
+    instanceFilters: {
+      "t3:antigravity": { gemini: true, claude: false, win5h: true, win7d: true },
+    },
+  });
+
+  assert.equal(res.accounts.length, 2);
+  assert.equal(res.accounts[0].providerInstanceId, "antigravity");
+  assert.equal(res.accounts[0].label, "Main");
+  assert.deepEqual(
+    res.accounts[0].windows.map((w) => w.label),
+    ["Gemini 5h", "Gemini 7d"],
+  );
+  // Disabled 5h window on antigravity_2 reports usedPercent 100
+  const claude5h = res.accounts[1].windows.find((w) => w.label === "Claude 5h");
+  assert.equal(claude5h.usedPercent, 100);
+});
+
+test("wireT3CodeSource and unwireT3CodeSource preserve existing settings and manage dedicated key", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-t3wire-"));
+  const settingsPath = path.join(tmpDir, "settings.json");
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      defaultTheme: "dark",
+      usageLimitSources: {
+        "other-source": { kind: "http", url: "http://127.0.0.1:9999/quotas", enabled: true },
+      },
+    }),
+    "utf8",
+  );
+
+  const key = "agy_testkey1234567890";
+  const before = readT3WireStatus({ settingsPath, port: 37412, managementKey: key });
+  assert.equal(before.wired, false);
+
+  const wired = wireT3CodeSource({ settingsPath, port: 37412, managementKey: key });
+  assert.equal(wired.ok, true);
+
+  const after = readT3WireStatus({ settingsPath, port: 37412, managementKey: key });
+  assert.equal(after.wired, true);
+  assert.equal(after.inSync, true);
+
+  const saved = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  assert.equal(saved.defaultTheme, "dark");
+  assert.ok(saved.usageLimitSources["other-source"]);
+  assert.equal(saved.usageLimitSources[T3_SOURCE_KEY].kind, "http");
+  assert.equal(saved.usageLimitSources[T3_SOURCE_KEY].url, "http://127.0.0.1:37412/v1/t3/quotas");
+
+  const unwired = unwireT3CodeSource({ settingsPath });
+  assert.equal(unwired.ok, true);
+  const afterUnwire = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  assert.equal(afterUnwire.usageLimitSources[T3_SOURCE_KEY], undefined);
+  assert.ok(afterUnwire.usageLimitSources["other-source"]);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("HTTP GET /v1/t3/quotas enforces Bearer auth and returns HttpQuotaResponse v1", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-t3http-"));
+  const cacheFile = path.join(tmpDir, "cache.json");
+  const settingsPath = path.join(tmpDir, "settings.json");
+  fs.writeFileSync(settingsPath, JSON.stringify({}), "utf8");
+
+  const svc = await startService({
+    port: 0,
+    host: "127.0.0.1",
+    quiet: true,
+    cacheFile,
+    t3SettingsPath: settingsPath,
+    discoverInstances: () => [
+      { id: "t3:antigravity", instanceId: "antigravity", label: "Antigravity", source: "t3", exists: true },
+    ],
+  });
+
+  // Seed cached data directly via store records
+  svc.store.records["t3:antigravity"] = {
+    lastAttemptAt: Date.now(),
+    lastFetchedAt: Date.now(),
+    error: null,
+    data: sampleSnapshot[0].data,
+  };
+
+  // Unauthorized without Bearer token
+  const unauth = await fetch(`http://127.0.0.1:${svc.port}/v1/t3/quotas`);
+  assert.equal(unauth.status, 401);
+
+  // Authorized with store's managementKey
+  const auth = await fetch(`http://127.0.0.1:${svc.port}/v1/t3/quotas`, {
+    headers: { Authorization: `Bearer ${svc.store.t3.managementKey}` },
+  });
+  assert.equal(auth.status, 200);
+  const body = await auth.json();
+  assert.equal(body.version, 1);
+  assert.equal(body.accounts.length, 1);
+  assert.equal(body.accounts[0].providerInstanceId, "antigravity");
+
+  await svc.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

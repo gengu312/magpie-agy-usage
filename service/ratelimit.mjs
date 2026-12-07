@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { parseUsageOutput } from "./parser.mjs";
+import {
+  ALLOWED_T3_SIDEBAR_MODES,
+  generateManagementKey,
+  normalizeInstanceFilter,
+} from "./t3bridge.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -117,6 +122,11 @@ export class QuotaStore {
     this.viewMode = loaded.viewMode;
     this.order = loaded.order;
     this.hidden = loaded.hidden;
+    this.aliases = loaded.aliases;
+    this.t3 = loaded.t3;
+    if (loaded.needsSave) {
+      this.#saveCache();
+    }
   }
 
   #loadCache() {
@@ -134,12 +144,56 @@ export class QuotaStore {
         const hidden = Array.isArray(parsed.hidden)
           ? parsed.hidden.filter((id) => typeof id === "string" && id.trim())
           : [];
-        return { records, autoRefreshMinutes, viewMode, order, hidden };
+        const aliases = {};
+        if (parsed.aliases && typeof parsed.aliases === "object" && !Array.isArray(parsed.aliases)) {
+          for (const [k, v] of Object.entries(parsed.aliases)) {
+            if (typeof k === "string" && typeof v === "string" && v.trim()) {
+              aliases[k] = v.trim().slice(0, 48);
+            }
+          }
+        }
+        const rawT3 = parsed.t3 && typeof parsed.t3 === "object" ? parsed.t3 : {};
+        const hasKey = typeof rawT3.managementKey === "string" && rawT3.managementKey.trim().length >= 16;
+        const managementKey = hasKey ? rawT3.managementKey.trim() : generateManagementKey();
+        const sidebarMode = ALLOWED_T3_SIDEBAR_MODES.has(rawT3.sidebarMode)
+          ? rawT3.sidebarMode
+          : "all-mark-active";
+        const instanceFilters = {};
+        if (rawT3.instanceFilters && typeof rawT3.instanceFilters === "object") {
+          for (const [k, v] of Object.entries(rawT3.instanceFilters)) {
+            if (typeof k === "string" && k.trim()) {
+              instanceFilters[k] = normalizeInstanceFilter(v);
+            }
+          }
+        }
+        return {
+          records,
+          autoRefreshMinutes,
+          viewMode,
+          order,
+          hidden,
+          aliases,
+          t3: { managementKey, sidebarMode, instanceFilters },
+          needsSave: !hasKey,
+        };
       }
     } catch {
       // Cache does not exist or is unreadable; start clean.
     }
-    return { records: {}, autoRefreshMinutes: 0, viewMode: "cards", order: [], hidden: [] };
+    return {
+      records: {},
+      autoRefreshMinutes: 0,
+      viewMode: "cards",
+      order: [],
+      hidden: [],
+      aliases: {},
+      t3: {
+        managementKey: generateManagementKey(),
+        sidebarMode: "all-mark-active",
+        instanceFilters: {},
+      },
+      needsSave: true,
+    };
   }
 
   #saveCache() {
@@ -156,12 +210,14 @@ export class QuotaStore {
             viewMode: this.viewMode,
             order: this.order,
             hidden: this.hidden,
+            aliases: this.aliases,
+            t3: this.t3,
             records: this.records,
           },
           null,
           2,
         ),
-        "utf8",
+        { encoding: "utf8", mode: 0o600 },
       );
       fs.renameSync(tmp, this.cacheFile);
     } catch {
@@ -195,12 +251,64 @@ export class QuotaStore {
       }
       this.hidden = [...new Set(patch.hidden.filter((id) => id.trim()))];
     }
+    if (patch.aliases !== undefined) {
+      if (!patch.aliases || typeof patch.aliases !== "object" || Array.isArray(patch.aliases)) {
+        throw new Error("aliases must be an object");
+      }
+      const nextAliases = { ...this.aliases };
+      for (const [k, v] of Object.entries(patch.aliases)) {
+        if (typeof k !== "string" || !k.trim()) continue;
+        const clean = typeof v === "string" ? v.trim().slice(0, 48) : "";
+        if (clean) {
+          nextAliases[k] = clean;
+        } else {
+          delete nextAliases[k];
+        }
+      }
+      this.aliases = nextAliases;
+    }
+    if (patch.t3 !== undefined) {
+      if (!patch.t3 || typeof patch.t3 !== "object" || Array.isArray(patch.t3)) {
+        throw new Error("t3 must be an object");
+      }
+      if (patch.t3.sidebarMode !== undefined) {
+        if (!ALLOWED_T3_SIDEBAR_MODES.has(patch.t3.sidebarMode)) {
+          throw new Error("t3.sidebarMode must be 'all-mark-active' or 'per-instance'");
+        }
+        this.t3.sidebarMode = patch.t3.sidebarMode;
+      }
+      if (patch.t3.instanceFilters !== undefined) {
+        if (
+          !patch.t3.instanceFilters ||
+          typeof patch.t3.instanceFilters !== "object" ||
+          Array.isArray(patch.t3.instanceFilters)
+        ) {
+          throw new Error("t3.instanceFilters must be an object");
+        }
+        const nextFilters = { ...this.t3.instanceFilters };
+        for (const [k, v] of Object.entries(patch.t3.instanceFilters)) {
+          if (typeof k === "string" && k.trim()) {
+            nextFilters[k] = normalizeInstanceFilter(v);
+          }
+        }
+        this.t3.instanceFilters = nextFilters;
+      }
+    }
     this.#saveCache();
+    return this.getPublicSettings();
+  }
+
+  getPublicSettings() {
     return {
       autoRefreshMinutes: this.autoRefreshMinutes,
       viewMode: this.viewMode,
       order: this.order,
       hidden: this.hidden,
+      aliases: this.aliases,
+      t3: {
+        sidebarMode: this.t3.sidebarMode,
+        instanceFilters: this.t3.instanceFilters,
+      },
     };
   }
 
@@ -233,7 +341,9 @@ export class QuotaStore {
       const refreshing = this.inFlight.has(inst.id);
       return {
         id: inst.id,
+        instanceId: inst.instanceId || null,
         label: inst.label,
+        alias: this.aliases[inst.id] || "",
         source: inst.source,
         isolated: Boolean(inst.isolated),
         sharedWith: Array.isArray(inst.sharedWith) ? inst.sharedWith : [],

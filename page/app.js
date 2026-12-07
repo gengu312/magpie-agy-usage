@@ -9,6 +9,14 @@
     autoRefreshMinutes: 0,
     viewMode: "cards",
     hidden: [],
+    aliases: {},
+    t3: {
+      sidebarMode: "all-mark-active",
+      instanceFilters: {},
+    },
+    t3Status: null,
+    t3Manual: null,
+    editingIds: new Set(),
     instances: [],
     loaded: false,
     error: null,
@@ -113,6 +121,119 @@
   function hideInstance(id) {
     if (state.hidden.includes(id)) return;
     setHidden([...state.hidden, id]);
+  }
+
+  function getFilter(instId) {
+    const raw = state.t3.instanceFilters?.[instId];
+    return {
+      gemini: raw?.gemini !== false,
+      claude: raw?.claude !== false,
+      win5h: raw?.win5h !== false,
+      win7d: raw?.win7d !== false,
+    };
+  }
+
+  function classifyGroupKey(group) {
+    const name = String(group?.name || "").toLowerCase();
+    if (name.includes("gemini")) return "gemini";
+    if (name.includes("claude") || name.includes("gpt")) return "claude";
+    return "other";
+  }
+
+  async function saveAlias(instId, nextAlias) {
+    const clean = String(nextAlias || "").trim().slice(0, 48);
+    if (clean) {
+      state.aliases[instId] = clean;
+    } else {
+      delete state.aliases[instId];
+    }
+    const inst = state.instances.find((i) => i.id === instId);
+    if (inst) inst.alias = clean;
+
+    // Update card title in-place without destroying the focused input
+    const card = document.querySelector(`.card[data-inst-id="${CSS.escape(instId)}"]`);
+    if (card && inst) {
+      const titleEl = card.querySelector(".card-title");
+      if (titleEl) {
+        const txt = V.instanceTitle(inst, state.lang);
+        titleEl.textContent = txt;
+        titleEl.title = txt;
+      }
+    }
+
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aliases: { [instId]: clean } }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  async function toggleInstanceFilter(instId, key) {
+    const cur = getFilter(instId);
+    const next = { ...cur, [key]: !cur[key] };
+    state.t3.instanceFilters = { ...state.t3.instanceFilters, [instId]: next };
+    render();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ t3: { instanceFilters: { [instId]: next } } }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  async function saveT3Mode(mode) {
+    if (mode !== "all-mark-active" && mode !== "per-instance") return;
+    state.t3.sidebarMode = mode;
+    renderT3Panel();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ t3: { sidebarMode: mode } }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  async function wireT3() {
+    try {
+      const res = await apiFetch("t3/wire", { method: "POST" });
+      if (res?.t3Status) state.t3Status = res.t3Status;
+      state.error = null;
+    } catch (err) {
+      state.error = err.message;
+    }
+    render();
+  }
+
+  async function unwireT3() {
+    try {
+      const res = await apiFetch("t3/unwire", { method: "POST" });
+      if (res?.t3Status) state.t3Status = res.t3Status;
+      state.error = null;
+    } catch (err) {
+      state.error = err.message;
+    }
+    render();
+  }
+
+  async function loadT3ManualInfo() {
+    if (state.t3Manual) return state.t3Manual;
+    try {
+      const res = await apiFetch("t3/status");
+      state.t3Manual = { url: res.url, managementKey: res.managementKey };
+      return state.t3Manual;
+    } catch {
+      return null;
+    }
   }
 
   function showInstance(id) {
@@ -246,6 +367,10 @@
       if (canReorder) {
         card.draggable = true;
         card.addEventListener("dragstart", (e) => {
+          if (e.target && e.target.closest && e.target.closest("input, button, .card-editor")) {
+            e.preventDefault();
+            return;
+          }
           draggingId = inst.id;
           card.classList.add("dragging");
           if (e.dataTransfer) {
@@ -335,6 +460,22 @@
       const headActions = document.createElement("div");
       headActions.className = "card-head-actions";
 
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "icon-btn" + (state.editingIds.has(inst.id) ? " active" : "");
+      editBtn.title = t.editItem;
+      editBtn.setAttribute("aria-label", t.editItem);
+      editBtn.innerHTML =
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6.2 12l-3 .8.8-3 7.3-7.1z"/></svg>';
+      editBtn.addEventListener("click", () => {
+        if (state.editingIds.has(inst.id)) {
+          state.editingIds.delete(inst.id);
+        } else {
+          state.editingIds.add(inst.id);
+        }
+        render();
+      });
+
       const hideBtn = document.createElement("button");
       hideBtn.type = "button";
       hideBtn.className = "icon-btn";
@@ -352,9 +493,62 @@
       btn.textContent = isRefreshing ? t.refreshing : cdSec > 0 ? t.cooldownFmt(cdSec) : t.refresh;
       btn.addEventListener("click", () => refreshOne(inst.id));
 
-      headActions.append(hideBtn, btn);
+      headActions.append(editBtn, hideBtn, btn);
       head.append(headLeft, headActions);
       card.append(head);
+
+      if (state.editingIds.has(inst.id)) {
+        const editor = document.createElement("div");
+        editor.className = "card-editor";
+
+        const aliasRow = document.createElement("div");
+        aliasRow.className = "editor-row";
+        const aliasLbl = document.createElement("span");
+        aliasLbl.className = "editor-label";
+        aliasLbl.textContent = t.aliasLabel;
+        const aliasInput = document.createElement("input");
+        aliasInput.type = "text";
+        aliasInput.className = "editor-input";
+        aliasInput.maxLength = 48;
+        aliasInput.placeholder = t.aliasPlaceholder;
+        aliasInput.value = inst.alias || state.aliases[inst.id] || "";
+        aliasInput.addEventListener("input", () => saveAlias(inst.id, aliasInput.value));
+        aliasInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            state.editingIds.delete(inst.id);
+            render();
+          }
+        });
+        aliasRow.append(aliasLbl, aliasInput);
+
+        const filterRow = document.createElement("div");
+        filterRow.className = "editor-row";
+        const filterLbl = document.createElement("span");
+        filterLbl.className = "editor-label";
+        filterLbl.textContent = t.filterLabel;
+        const chipsWrap = document.createElement("div");
+        chipsWrap.className = "filter-chips";
+        const flt = getFilter(inst.id);
+        const chipSpecs = [
+          ["gemini", t.filterGemini],
+          ["claude", t.filterClaude],
+          ["win5h", t.filter5h],
+          ["win7d", t.filter7d],
+        ];
+        for (const [fKey, fLabel] of chipSpecs) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "filter-chip";
+          chip.setAttribute("aria-pressed", String(Boolean(flt[fKey])));
+          chip.textContent = fLabel;
+          chip.addEventListener("click", () => toggleInstanceFilter(inst.id, fKey));
+          chipsWrap.append(chip);
+        }
+        filterRow.append(filterLbl, chipsWrap);
+
+        editor.append(aliasRow, filterRow);
+        card.append(editor);
+      }
 
       if (inst.error) {
         const errBox = document.createElement("div");
@@ -363,12 +557,24 @@
         card.append(errBox);
       }
 
+      const flt = getFilter(inst.id);
       const groups = inst.data?.groups;
       if (Array.isArray(groups) && groups.length > 0) {
         const groupsEl = document.createElement("div");
         groupsEl.className = "groups";
 
         for (const group of groups) {
+          const gKey = classifyGroupKey(group);
+          if (gKey === "gemini" && !flt.gemini) continue;
+          if (gKey === "claude" && !flt.claude) continue;
+
+          const visibleBuckets = V.sortBuckets(group.buckets).filter((bucket) => {
+            if (bucket?.window === "5h" && !flt.win5h) return false;
+            if (bucket?.window === "weekly" && !flt.win7d) return false;
+            return true;
+          });
+          if (visibleBuckets.length === 0) continue;
+
           const groupEl = document.createElement("section");
           groupEl.className = "group";
 
@@ -393,7 +599,7 @@
           const bucketsEl = document.createElement("div");
           bucketsEl.className = "buckets";
 
-          for (const bucket of V.sortBuckets(group.buckets)) {
+          for (const bucket of visibleBuckets) {
             const bEl = document.createElement("div");
             bEl.className = "bucket" + (bucket.disabled ? " disabled" : "");
             if (bucket.description) {
@@ -505,6 +711,113 @@
       hiddenBar.hidden = true;
       hiddenBar.replaceChildren();
     }
+
+    renderT3Panel();
+  }
+
+  function renderT3Panel() {
+    const panel = $("t3Panel");
+    if (!panel) return;
+    if (!state.loaded || state.instances.length === 0) {
+      panel.hidden = true;
+      return;
+    }
+
+    const t = V.text(state.lang);
+    const st = state.t3Status;
+    const wired = Boolean(st?.wired && st?.enabled);
+    panel.hidden = false;
+
+    const head = document.createElement("div");
+    head.className = "t3-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "t3-title-wrap";
+    const h = document.createElement("h3");
+    h.className = "t3-title";
+    h.textContent = t.t3BridgeTitle;
+    const pill = document.createElement("span");
+    pill.className = wired ? "badge ok" : "badge";
+    pill.textContent = wired ? t.t3Wired : t.t3NotWired;
+    titleWrap.append(h, pill);
+
+    const controls = document.createElement("div");
+    controls.className = "t3-controls";
+
+    const modeSeg = document.createElement("div");
+    modeSeg.className = "seg";
+    modeSeg.setAttribute("role", "tablist");
+    for (const [mVal, mLabel] of [
+      ["all-mark-active", t.t3ModeAll],
+      ["per-instance", t.t3ModePer],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(state.t3.sidebarMode === mVal));
+      b.textContent = mLabel;
+      b.addEventListener("click", () => saveT3Mode(mVal));
+      modeSeg.append(b);
+    }
+
+    const wireBtn = document.createElement("button");
+    wireBtn.type = "button";
+    wireBtn.className = wired ? "btn small" : "btn small primary";
+    wireBtn.textContent = wired ? t.t3UnwireBtn : t.t3WireBtn;
+    wireBtn.disabled = st?.settingsFound === false;
+    wireBtn.addEventListener("click", () => (wired ? unwireT3() : wireT3()));
+
+    controls.append(modeSeg, wireBtn);
+    head.append(titleWrap, controls);
+
+    const hint = document.createElement("p");
+    hint.className = "t3-hint";
+    hint.textContent = t.t3Hint;
+
+    const manual = document.createElement("details");
+    manual.className = "t3-manual";
+    const summary = document.createElement("summary");
+    summary.textContent = t.t3ManualSummary;
+    const grid = document.createElement("div");
+    grid.className = "t3-manual-grid";
+    manual.append(summary, grid);
+
+    manual.addEventListener("toggle", async () => {
+      if (!manual.open) return;
+      const info = await loadT3ManualInfo();
+      if (!info) return;
+      grid.replaceChildren();
+      for (const [lbl, val] of [
+        [t.t3UrlLabel, info.url],
+        [t.t3KeyLabel, info.managementKey],
+      ]) {
+        const row = document.createElement("div");
+        row.className = "t3-kv";
+        const span = document.createElement("span");
+        span.textContent = `${lbl}:`;
+        const code = document.createElement("code");
+        code.textContent = val || "";
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn small";
+        copyBtn.textContent = t.t3Copy;
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(val || "");
+            copyBtn.textContent = t.t3Copied;
+            setTimeout(() => {
+              copyBtn.textContent = t.t3Copy;
+            }, 1400);
+          } catch {
+            // clipboard unavailable
+          }
+        });
+        row.append(span, code, copyBtn);
+        grid.append(row);
+      }
+    });
+
+    panel.replaceChildren(head, hint, manual);
   }
 
   async function loadCached(retries = 0) {
@@ -520,6 +833,18 @@
       }
       if (Array.isArray(res.hidden)) {
         state.hidden = res.hidden;
+      }
+      if (res.aliases && typeof res.aliases === "object") {
+        state.aliases = { ...res.aliases };
+      }
+      if (res.t3 && typeof res.t3 === "object") {
+        if (res.t3.sidebarMode) state.t3.sidebarMode = res.t3.sidebarMode;
+        if (res.t3.instanceFilters && typeof res.t3.instanceFilters === "object") {
+          state.t3.instanceFilters = { ...res.t3.instanceFilters };
+        }
+      }
+      if (res.t3Status) {
+        state.t3Status = res.t3Status;
       }
       state.loaded = true;
       state.error = null;

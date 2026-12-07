@@ -4,6 +4,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverInstances, resolveAgyBinary } from "./discovery.mjs";
 import { DEFAULT_COOLDOWN_MS, QuotaStore } from "./ratelimit.mjs";
+import {
+  buildT3QuotaResponse,
+  isAllowedLoopbackHost,
+  isAuthorizedBearer,
+  readT3WireStatus,
+  T3_QUOTAS_PATH,
+  unwireT3CodeSource,
+  wireT3CodeSource,
+} from "./t3bridge.mjs";
 
 export const DEFAULT_PORT = 37412;
 
@@ -89,18 +98,43 @@ export function createApp(options = {}) {
       runner: options.runner,
     });
 
+  const getPort = options.getPort || (() => Number(options.port || DEFAULT_PORT));
+  const t3SettingsPath = options.t3SettingsPath;
+
   const requestHandler = async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
       });
       res.end();
       return;
     }
 
     const url = new URL(req.url || "/", "http://127.0.0.1");
+
+    if (req.method === "GET" && (url.pathname === T3_QUOTAS_PATH || url.pathname === `${T3_QUOTAS_PATH}/`)) {
+      const activePort = getPort();
+      if (activePort && !isAllowedLoopbackHost(req.headers.host, activePort)) {
+        sendJson(res, 403, { error: "Forbidden host" });
+        return;
+      }
+      if (!isAuthorizedBearer(req, store.t3.managementKey)) {
+        sendJson(res, 401, { error: "Unauthorized: invalid management key" });
+        return;
+      }
+      const instances = getInstances();
+      const snapshot = store.snapshot(instances);
+      const payload = buildT3QuotaResponse(snapshot, {
+        hidden: store.hidden,
+        aliases: store.aliases,
+        sidebarMode: store.t3.sidebarMode,
+        instanceFilters: store.t3.instanceFilters,
+      });
+      sendJson(res, 200, payload);
+      return;
+    }
 
     if (req.method === "GET" && url.pathname in UI_ASSETS) {
       const asset = UI_ASSETS[url.pathname];
@@ -121,15 +155,68 @@ export function createApp(options = {}) {
 
     if (req.method === "GET" && url.pathname === "/api/usage") {
       const instances = getInstances();
+      const pub = store.getPublicSettings();
+      const t3Status = readT3WireStatus({
+        settingsPath: t3SettingsPath,
+        port: getPort(),
+        managementKey: store.t3.managementKey,
+      });
       sendJson(res, 200, {
         ok: true,
         cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
-        autoRefreshMinutes: store.autoRefreshMinutes,
-        viewMode: store.viewMode,
-        order: store.order,
-        hidden: store.hidden,
+        ...pub,
+        t3Status,
         instances: store.snapshot(instances),
       });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/t3/status") {
+      const status = readT3WireStatus({
+        settingsPath: t3SettingsPath,
+        port: getPort(),
+        managementKey: store.t3.managementKey,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        ...status,
+        managementKey: store.t3.managementKey,
+        sidebarMode: store.t3.sidebarMode,
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/t3/wire") {
+      try {
+        const result = wireT3CodeSource({
+          settingsPath: t3SettingsPath,
+          port: getPort(),
+          managementKey: store.t3.managementKey,
+        });
+        const status = readT3WireStatus({
+          settingsPath: t3SettingsPath,
+          port: getPort(),
+          managementKey: store.t3.managementKey,
+        });
+        sendJson(res, result.ok ? 200 : 404, { ok: result.ok, result, t3Status: status });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || "Failed to wire T3 Code" });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/t3/unwire") {
+      try {
+        const result = unwireT3CodeSource({ settingsPath: t3SettingsPath });
+        const status = readT3WireStatus({
+          settingsPath: t3SettingsPath,
+          port: getPort(),
+          managementKey: store.t3.managementKey,
+        });
+        sendJson(res, 200, { ok: true, result, t3Status: status });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || "Failed to unwire T3 Code" });
+      }
       return;
     }
 
@@ -172,13 +259,11 @@ export function createApp(options = {}) {
         return;
       }
 
+      const pub = store.getPublicSettings();
       sendJson(res, 200, {
         ok: true,
         cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
-        autoRefreshMinutes: store.autoRefreshMinutes,
-        viewMode: store.viewMode,
-        order: store.order,
-        hidden: store.hidden,
+        ...pub,
         results,
         instances: store.snapshot(instances),
       });
@@ -223,9 +308,12 @@ export async function startService(options = {}) {
   const fastBindAttempts = options.fastBindAttempts ?? DEFAULT_FAST_BIND_ATTEMPTS;
   const maxBindAttempts = options.maxBindAttempts ?? Number.POSITIVE_INFINITY;
 
-  const { server: initialServer, store, createServer } = createApp(options);
-  let activeServer = initialServer;
   let boundPort = null;
+  const { server: initialServer, store, createServer } = createApp({
+    ...options,
+    getPort: () => boundPort || port,
+  });
+  let activeServer = initialServer;
 
   const closeActive = () =>
     new Promise((resolve) => {
