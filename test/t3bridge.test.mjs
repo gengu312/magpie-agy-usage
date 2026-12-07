@@ -101,23 +101,23 @@ test("buildT3QuotaResponse all-mark-active marks active instance, applies aliase
   assert.equal(acc1.label, "主力");
   // Main has 4 windows (Gemini 5h/7d + Claude 5h/7d), Backup has 1 window (Gemini 5h only)
   assert.equal(acc1.windows.length, 5);
-  assert.equal(acc1.windows[0].label, "● 主力 · Gem 5h");
+  assert.equal(acc1.windows[0].label, "● 主力 · Gemini 5h");
   assert.equal(acc1.windows[0].kind, "session");
   assert.equal(acc1.windows[0].usedPercent, 40);
   assert.equal(acc1.windows[0].resetsAt, "2026-12-07T16:00:00Z");
   // Epoch 0 reset time should be omitted
-  assert.equal(acc1.windows[2].label, "● 主力 · Cld 5h");
+  assert.equal(acc1.windows[2].label, "● 主力 · Claude 5h");
   assert.equal(acc1.windows[2].resetsAt, undefined);
   // Backup appears after Main with equal-width hollow dot, and with Claude & 7d filtered out
-  assert.equal(acc1.windows[4].label, "○ 备用 · Gem 5h");
+  assert.equal(acc1.windows[4].label, "○ 备用 · Gemini 5h");
   assert.equal(acc1.windows[4].usedPercent, 10);
 
   // Perspective 2: antigravity_2 active
   const acc2 = res.accounts[1];
   assert.equal(acc2.providerInstanceId, "antigravity_2");
   assert.equal(acc2.label, "备用");
-  assert.equal(acc2.windows[0].label, "● 备用 · Gem 5h");
-  assert.equal(acc2.windows[1].label, "○ 主力 · Gem 5h");
+  assert.equal(acc2.windows[0].label, "● 备用 · Gemini 5h");
+  assert.equal(acc2.windows[1].label, "○ 主力 · Gemini 5h");
 });
 
 test("buildT3QuotaResponse others-only mode excludes the active instance to avoid duplicating native rows", () => {
@@ -138,7 +138,7 @@ test("buildT3QuotaResponse others-only mode excludes the active instance to avoi
   const acc2 = res.accounts.find((a) => a.providerInstanceId === "antigravity_2");
   assert.deepEqual(
     acc2.windows.map((w) => w.label),
-    ["AGY-P · Gem 5h", "AGY-P · Gem 7d"],
+    ["AGY-P · Gemini 5h", "AGY-P · Gemini 7d"],
   );
 });
 
@@ -157,10 +157,10 @@ test("buildT3QuotaResponse per-instance mode isolates each T3 instance cleanly",
   assert.equal(res.accounts[0].label, "Main");
   assert.deepEqual(
     res.accounts[0].windows.map((w) => w.label),
-    ["Gem 5h", "Gem 7d"],
+    ["Gemini 5h", "Gemini 7d"],
   );
   // Disabled 5h window on antigravity_2 reports usedPercent 100
-  const claude5h = res.accounts[1].windows.find((w) => w.label === "Cld 5h");
+  const claude5h = res.accounts[1].windows.find((w) => w.label === "Claude 5h");
   assert.equal(claude5h.usedPercent, 100);
 });
 

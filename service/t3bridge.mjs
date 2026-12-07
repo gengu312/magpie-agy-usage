@@ -63,9 +63,9 @@ export function normalizeInstanceFilter(raw) {
 
 function classifyGroup(group) {
   const name = String(group?.name || "").toLowerCase();
-  if (name.includes("gemini")) return { key: "gemini", shortName: "Gem" };
-  if (name.includes("claude") || name.includes("gpt")) return { key: "claude", shortName: "Cld" };
-  return { key: "other", shortName: String(group?.name || "Model").trim().slice(0, 6) || "Model" };
+  if (name.includes("gemini")) return { key: "gemini", shortName: "Gemini" };
+  if (name.includes("claude") || name.includes("gpt")) return { key: "claude", shortName: "Claude" };
+  return { key: "other", shortName: String(group?.name || "Model").trim() || "Model" };
 }
 
 function isValidResetTime(iso) {
