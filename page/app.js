@@ -1,6 +1,6 @@
 (() => {
   const V = globalThis.AgyQuotaView;
-  const VALID_AUTO_MINUTES = new Set([0, 15, 30, 60]);
+  const VALID_AUTO_MINUTES = new Set([0, 5, 15, 30, 60]);
   const VALID_VIEW_MODES = new Set(["cards", "list"]);
   const $ = (id) => document.getElementById(id);
 
@@ -913,11 +913,13 @@
       clearInterval(autoTimer);
       autoTimer = null;
     }
-    if (state.autoRefreshMinutes >= 15) {
+    if (state.autoRefreshMinutes >= 5) {
+      // Backend handles scheduled agy CLI refreshes even when this tab is closed;
+      // the UI simply polls cached snapshots every 30s while visible to stay in sync.
       autoTimer = setInterval(() => {
         if (document.hidden) return;
-        refreshAll();
-      }, state.autoRefreshMinutes * 60_000);
+        loadCached(0);
+      }, 30_000);
     }
   }
 

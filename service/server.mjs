@@ -274,7 +274,7 @@ export function createApp(options = {}) {
   };
 
   const server = http.createServer(requestHandler);
-  return { server, store, createServer: () => http.createServer(requestHandler) };
+  return { server, store, getInstances, createServer: () => http.createServer(requestHandler) };
 }
 
 function tryListen(server, port, host, unref) {
@@ -309,14 +309,45 @@ export async function startService(options = {}) {
   const maxBindAttempts = options.maxBindAttempts ?? Number.POSITIVE_INFINITY;
 
   let boundPort = null;
-  const { server: initialServer, store, createServer } = createApp({
+  const { server: initialServer, store, getInstances, createServer } = createApp({
     ...options,
     getPort: () => boundPort || port,
   });
   let activeServer = initialServer;
+  let autoRefreshTimer = null;
+
+  const startAutoRefreshLoop = () => {
+    if (autoRefreshTimer) return;
+    const tickMs = Number(options.autoRefreshTickMs) || 30_000;
+    autoRefreshTimer = setInterval(() => {
+      if (!activeServer || !activeServer.listening) return;
+      const mins = store.autoRefreshMinutes;
+      if (!mins || mins < 5) return;
+      const intervalMs = mins * 60_000;
+      const nowMs = store.now();
+      const hiddenSet = new Set(store.hidden);
+      const instances = getInstances();
+      const due = instances.filter((inst) => {
+        if (!inst.exists || hiddenSet.has(inst.id)) return false;
+        const rec = store.records[inst.id];
+        if (!rec?.lastAttemptAt) return true;
+        return nowMs - rec.lastAttemptAt >= intervalMs;
+      });
+      if (due.length > 0) {
+        Promise.all(due.map((inst) => store.refreshInstance(inst))).catch(() => {});
+      }
+    }, tickMs);
+    if (typeof autoRefreshTimer.unref === "function") {
+      autoRefreshTimer.unref();
+    }
+  };
 
   const closeActive = () =>
     new Promise((resolve) => {
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
       if (!activeServer || !activeServer.listening) {
         resolve();
         return;
@@ -326,6 +357,7 @@ export async function startService(options = {}) {
 
   try {
     boundPort = await tryListen(activeServer, port, host, options.unref);
+    startAutoRefreshLoop();
     if (!options.quiet) {
       console.log(`magpie-agy-usage service listening on http://${host}:${boundPort}`);
     } else {
@@ -383,6 +415,7 @@ export async function startService(options = {}) {
           const candidate = createServer();
           boundPort = await tryListen(candidate, port, host, options.unref);
           activeServer = candidate;
+          startAutoRefreshLoop();
           console.error(`[magpie-agy-usage] took over http://${host}:${boundPort}`);
           return boundPort;
         } catch (retryErr) {

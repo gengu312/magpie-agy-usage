@@ -13,7 +13,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_COOLDOWN_MS = 60_000;
-export const ALLOWED_AUTO_REFRESH_MINUTES = new Set([0, 15, 30, 60]);
+export const ALLOWED_AUTO_REFRESH_MINUTES = new Set([0, 5, 15, 30, 60]);
 export const ALLOWED_VIEW_MODES = new Set(["cards", "list"]);
 export const CLI_TIMEOUT_MS = 20_000;
 
@@ -229,7 +229,7 @@ export class QuotaStore {
     if (patch.autoRefreshMinutes !== undefined) {
       const mins = Number(patch.autoRefreshMinutes);
       if (!ALLOWED_AUTO_REFRESH_MINUTES.has(mins)) {
-        throw new Error("autoRefreshMinutes must be 0, 15, 30, or 60");
+        throw new Error("autoRefreshMinutes must be 0, 5, 15, 30, or 60");
       }
       this.autoRefreshMinutes = mins;
     }
