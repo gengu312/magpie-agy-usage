@@ -79,12 +79,47 @@
 
   const UI_TOKEN = document.querySelector('meta[name="agy-token"]')?.getAttribute("content") || "";
 
+  function tryReloadForFreshToken() {
+    try {
+      const now = Date.now();
+      const prev = Number(window.name.match(/^agyReload:(\d+)$/)?.[1] || 0);
+      if (now - prev < 10_000) return false;
+      window.name = `agyReload:${now}`;
+      location.reload();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function isServiceReachable() {
+    try {
+      await fetch("../api/health", { mode: "no-cors", cache: "no-store" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function apiFetch(relPath, init = {}) {
     const headers = new Headers(init.headers || {});
     if (UI_TOKEN) {
       headers.set("X-Agy-Token", UI_TOKEN);
     }
-    const res = await fetch(`../api/${relPath.replace(/^\/+/, "")}`, { ...init, headers });
+    let res;
+    try {
+      res = await fetch(`../api/${relPath.replace(/^\/+/, "")}`, { ...init, headers });
+    } catch (err) {
+      // Under `<iframe sandbox="allow-scripts">` (`Origin: null`), a 403 without ACAO
+      // after a service restart surfaces as a CORS fetch error (`Load failed`).
+      if (await isServiceReachable()) {
+        tryReloadForFreshToken();
+      }
+      throw err;
+    }
+    if (res.status === 403) {
+      tryReloadForFreshToken();
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error(data?.error || `HTTP ${res.status}`);
@@ -1014,7 +1049,17 @@
     applyBootTheme();
 
     $("refreshAll").addEventListener("click", refreshAll);
-    $("retryBtn").addEventListener("click", () => loadCached(0));
+    $("retryBtn").addEventListener("click", async () => {
+      const ok = await loadCached(0);
+      if (!ok && (await isServiceReachable())) {
+        try {
+          window.name = "";
+        } catch {
+          // ignore
+        }
+        location.reload();
+      }
+    });
     $("autoSeg").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
       if (!btn) return;
