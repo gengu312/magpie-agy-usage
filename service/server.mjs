@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
   isAuthorizedBearer,
   readT3WireStatus,
   T3_QUOTAS_PATH,
+  timingSafeEqualString,
   unwireT3CodeSource,
   wireT3CodeSource,
 } from "./t3bridge.mjs";
@@ -30,11 +32,12 @@ const UI_ASSETS = {
   "/ui/icon.svg": { file: "icon.svg", mime: "image/svg+xml" },
 };
 
-function sendJson(res, statusCode, body) {
+function sendJson(res, statusCode, body, extraHeaders = null) {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    ...(extraHeaders || {}),
   });
   res.end(payload);
 }
@@ -53,9 +56,30 @@ function sendAsset(res, filePath, contentType) {
   }
 }
 
-function isAllowedLoopbackOrigin(originHeader, activePort) {
+function sendUiHtml(res, filePath, uiToken) {
+  try {
+    const html = fs.readFileSync(filePath, "utf8");
+    const metaTag = `<meta name="agy-token" content="${uiToken}">`;
+    const injected = html.includes("</head>")
+      ? html.replace("</head>", `${metaTag}\n</head>`)
+      : `${metaTag}\n${html}`;
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(injected);
+  } catch {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+  }
+}
+
+function isAllowedUiOrigin(originHeader, activePort) {
   const raw = String(originHeader ?? "").trim().toLowerCase();
-  if (!raw || raw === "null") return false;
+  if (!raw) return false;
+  // Magpie renders plugin pages inside `<iframe sandbox="allow-scripts">`,
+  // which gives the framed UI document an opaque origin (`Origin: null`).
+  if (raw === "null") return true;
   let parsed;
   try {
     parsed = new URL(raw);
@@ -64,6 +88,12 @@ function isAllowedLoopbackOrigin(originHeader, activePort) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   return isAllowedLoopbackHost(parsed.host, activePort);
+}
+
+function hasValidUiToken(req, expectedToken) {
+  const raw = req?.headers?.["x-agy-token"];
+  if (typeof raw !== "string" || !raw.trim() || !expectedToken) return false;
+  return timingSafeEqualString(raw.trim(), expectedToken);
 }
 
 function hasJsonContentType(req) {
@@ -123,6 +153,12 @@ export function createApp(options = {}) {
       return Number(options.port || DEFAULT_PORT);
     });
   const t3SettingsPath = options.t3SettingsPath;
+  const uiToken =
+    typeof options.uiToken === "string" && options.uiToken
+      ? options.uiToken
+      : crypto.randomBytes(32).toString("hex");
+
+  const API_CORS_HEADERS = { "Access-Control-Allow-Origin": "*" };
 
   const requestHandler = async (req, res) => {
     const activePort = getPort();
@@ -132,13 +168,25 @@ export function createApp(options = {}) {
     }
 
     if (req.headers.origin !== undefined) {
-      if (!activePort || !isAllowedLoopbackOrigin(req.headers.origin, activePort)) {
+      if (!activePort || !isAllowedUiOrigin(req.headers.origin, activePort)) {
         sendJson(res, 403, { ok: false, error: "Forbidden origin" });
         return;
       }
     }
 
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+
     if (req.method === "OPTIONS") {
+      if (url.pathname.startsWith("/api/")) {
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, POST",
+          "Access-Control-Allow-Headers": "Content-Type, X-Agy-Token",
+          "Cache-Control": "no-store",
+        });
+        res.end();
+        return;
+      }
       res.writeHead(405, { "Cache-Control": "no-store" });
       res.end();
       return;
@@ -148,8 +196,6 @@ export function createApp(options = {}) {
       sendJson(res, 403, { ok: false, error: "Content-Type must be application/json" });
       return;
     }
-
-    const url = new URL(req.url || "/", "http://127.0.0.1");
 
     if (req.method === "GET" && (url.pathname === T3_QUOTAS_PATH || url.pathname === `${T3_QUOTAS_PATH}/`)) {
       if (!isAuthorizedBearer(req, store.t3.managementKey)) {
@@ -171,18 +217,35 @@ export function createApp(options = {}) {
 
     if (req.method === "GET" && url.pathname in UI_ASSETS) {
       const asset = UI_ASSETS[url.pathname];
-      sendAsset(res, path.join(PAGE_DIR, asset.file), asset.mime);
+      const filePath = path.join(PAGE_DIR, asset.file);
+      if (asset.file === "ui.html") {
+        sendUiHtml(res, filePath, uiToken);
+      } else {
+        sendAsset(res, filePath, asset.mime);
+      }
       return;
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      if (!hasValidUiToken(req, uiToken)) {
+        sendJson(res, 403, { ok: false, error: "Forbidden: invalid UI token" });
+        return;
+      }
     }
 
     if (req.method === "GET" && url.pathname === "/api/health") {
       const instances = getInstances();
-      sendJson(res, 200, {
-        ok: true,
-        agyBin,
-        cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
-        instancesCount: instances.length,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          agyBin,
+          cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
+          instancesCount: instances.length,
+        },
+        API_CORS_HEADERS,
+      );
       return;
     }
 
@@ -194,13 +257,18 @@ export function createApp(options = {}) {
         port: getPort(),
         managementKey: store.t3.managementKey,
       });
-      sendJson(res, 200, {
-        ok: true,
-        cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
-        ...pub,
-        t3Status,
-        instances: store.snapshot(instances),
-      });
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
+          ...pub,
+          t3Status,
+          instances: store.snapshot(instances),
+        },
+        API_CORS_HEADERS,
+      );
       return;
     }
 
@@ -210,12 +278,17 @@ export function createApp(options = {}) {
         port: getPort(),
         managementKey: store.t3.managementKey,
       });
-      sendJson(res, 200, {
-        ok: true,
-        ...status,
-        sidebarMode: store.t3.sidebarMode,
-        sortBy: store.t3.sortBy,
-      });
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          ...status,
+          sidebarMode: store.t3.sidebarMode,
+          sortBy: store.t3.sortBy,
+        },
+        API_CORS_HEADERS,
+      );
       return;
     }
 
@@ -231,9 +304,9 @@ export function createApp(options = {}) {
           port: getPort(),
           managementKey: store.t3.managementKey,
         });
-        sendJson(res, result.ok ? 200 : 404, { ok: result.ok, result, t3Status: status });
+        sendJson(res, result.ok ? 200 : 404, { ok: result.ok, result, t3Status: status }, API_CORS_HEADERS);
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err?.message || "Failed to wire T3 Code" });
+        sendJson(res, 500, { ok: false, error: err?.message || "Failed to wire T3 Code" }, API_CORS_HEADERS);
       }
       return;
     }
@@ -246,9 +319,9 @@ export function createApp(options = {}) {
           port: getPort(),
           managementKey: store.t3.managementKey,
         });
-        sendJson(res, 200, { ok: true, result, t3Status: status });
+        sendJson(res, 200, { ok: true, result, t3Status: status }, API_CORS_HEADERS);
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err?.message || "Failed to unwire T3 Code" });
+        sendJson(res, 500, { ok: false, error: err?.message || "Failed to unwire T3 Code" }, API_CORS_HEADERS);
       }
       return;
     }
@@ -258,15 +331,15 @@ export function createApp(options = {}) {
       try {
         body = await readJsonBody(req);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err.message });
+        sendJson(res, 400, { ok: false, error: err.message }, API_CORS_HEADERS);
         return;
       }
 
       try {
         const saved = store.updateSettings(body || {});
-        sendJson(res, 200, { ok: true, ...saved });
+        sendJson(res, 200, { ok: true, ...saved }, API_CORS_HEADERS);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err.message });
+        sendJson(res, 400, { ok: false, error: err.message }, API_CORS_HEADERS);
       }
       return;
     }
@@ -276,7 +349,7 @@ export function createApp(options = {}) {
       try {
         body = await readJsonBody(req);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err.message });
+        sendJson(res, 400, { ok: false, error: err.message }, API_CORS_HEADERS);
         return;
       }
 
@@ -284,22 +357,32 @@ export function createApp(options = {}) {
       const targetId = typeof body?.instanceId === "string" ? body.instanceId : "all";
       const { results, notFound } = await store.refreshMany(instances, targetId);
       if (notFound) {
-        sendJson(res, 404, {
-          ok: false,
-          error: `Unknown instance: ${targetId}`,
-          instances: store.snapshot(instances),
-        });
+        sendJson(
+          res,
+          404,
+          {
+            ok: false,
+            error: `Unknown instance: ${targetId}`,
+            instances: store.snapshot(instances),
+          },
+          API_CORS_HEADERS,
+        );
         return;
       }
 
       const pub = store.getPublicSettings();
-      sendJson(res, 200, {
-        ok: true,
-        cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
-        ...pub,
-        results,
-        instances: store.snapshot(instances),
-      });
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
+          ...pub,
+          results,
+          instances: store.snapshot(instances),
+        },
+        API_CORS_HEADERS,
+      );
       return;
     }
 
@@ -307,7 +390,7 @@ export function createApp(options = {}) {
   };
 
   server = http.createServer(requestHandler);
-  return { server, store, getInstances, createServer: () => http.createServer(requestHandler) };
+  return { server, store, uiToken, getInstances, createServer: () => http.createServer(requestHandler) };
 }
 
 function tryListen(server, port, host, unref) {
@@ -342,7 +425,7 @@ export async function startService(options = {}) {
   const maxBindAttempts = options.maxBindAttempts ?? Number.POSITIVE_INFINITY;
 
   let boundPort = null;
-  const { server: initialServer, store, getInstances, createServer } = createApp({
+  const { server: initialServer, store, uiToken, getInstances, createServer } = createApp({
     ...options,
     getPort: () => boundPort || port,
   });
@@ -399,6 +482,7 @@ export async function startService(options = {}) {
     return {
       server: activeServer,
       store,
+      uiToken,
       port: boundPort,
       reused: false,
       listening: true,
@@ -427,7 +511,7 @@ export async function startService(options = {}) {
           wakeSleep = null;
           resolve();
         }, ms);
-        if (typeof pendingTimer.unref === "function") {
+        if (options.unref && typeof pendingTimer.unref === "function") {
           pendingTimer.unref();
         }
       });
@@ -465,6 +549,7 @@ export async function startService(options = {}) {
         return activeServer;
       },
       store,
+      uiToken,
       get port() {
         return boundPort;
       },

@@ -92,7 +92,7 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     { id: "default", label: "Default CLI", source: "cli", geminiHome: null, configDir: tmp, exists: true },
   ];
 
-  const { server } = createApp({
+  const { server, uiToken } = createApp({
     cacheFile,
     now: () => clock,
     discoverInstances: () => instances,
@@ -105,9 +105,11 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
+  const authHeaders = { "X-Agy-Token": uiToken };
+  const jsonHeaders = { "Content-Type": "application/json", "X-Agy-Token": uiToken };
 
   try {
-    const usageRes = await fetch(`${base}/api/usage`);
+    const usageRes = await fetch(`${base}/api/usage`, { headers: authHeaders });
     const usageJson = await usageRes.json();
     assert.equal(usageRes.status, 200);
     assert.equal(calls, 0);
@@ -115,7 +117,7 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
 
     const ref1 = await fetch(`${base}/api/refresh`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonHeaders,
       body: JSON.stringify({ instanceId: "default" }),
     });
     const ref1Json = await ref1.json();
@@ -124,7 +126,7 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
 
     const ref2 = await fetch(`${base}/api/refresh`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonHeaders,
       body: JSON.stringify({ instanceId: "default" }),
     });
     const ref2Json = await ref2.json();
@@ -134,7 +136,7 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     // Settings API persists viewMode, custom instance order, and hidden instances
     const setRes = await fetch(`${base}/api/settings`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonHeaders,
       body: JSON.stringify({ viewMode: "list", order: ["t3:b", "default"], hidden: ["default"] }),
     });
     const setJson = await setRes.json();
@@ -143,7 +145,7 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     assert.deepEqual(setJson.order, ["t3:b", "default"]);
     assert.deepEqual(setJson.hidden, ["default"]);
 
-    const usage2 = await (await fetch(`${base}/api/usage`)).json();
+    const usage2 = await (await fetch(`${base}/api/usage`, { headers: authHeaders })).json();
     assert.equal(usage2.viewMode, "list");
     assert.deepEqual(usage2.order, ["t3:b", "default"]);
     assert.deepEqual(usage2.hidden, ["default"]);
@@ -152,7 +154,7 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     clock += 61_000;
     const refHidden = await fetch(`${base}/api/refresh`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: jsonHeaders,
       body: JSON.stringify({ instanceId: "all" }),
     });
     const refHiddenJson = await refHidden.json();

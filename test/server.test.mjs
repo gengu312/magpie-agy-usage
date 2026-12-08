@@ -46,7 +46,9 @@ test("startService takes over port automatically after Magpie rolling restart", 
   assert.equal(takenPort, sharedPort);
   assert.equal(second.listening, true);
 
-  const res = await fetch(`http://127.0.0.1:${sharedPort}/api/health`);
+  const res = await fetch(`http://127.0.0.1:${sharedPort}/api/health`, {
+    headers: { "X-Agy-Token": second.uiToken },
+  });
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.ok, true);
@@ -112,14 +114,44 @@ test("HTTP service blocks cross-origin, DNS rebinding, non-JSON POSTs, and never
     assert.equal(r1.status, 403);
     assert.equal(r1.headers["access-control-allow-origin"], undefined);
 
-    // 2. Origin: null -> 403
-    const rNull = await rawRequest({
+    // 2. Origin: null WITHOUT token -> 403 and no ACAO header
+    const rNullNoTok = await rawRequest({
       reqPath: "/api/usage",
       headers: { Host: ownHost, Origin: "null" },
     });
-    assert.equal(rNull.status, 403);
+    assert.equal(rNullNoTok.status, 403);
+    assert.equal(rNullNoTok.headers["access-control-allow-origin"], undefined);
 
-    // 3. POST /api/refresh with text/plain (even without Origin) -> 403, no agy run
+    // 2b. Origin: null WITH valid token (Magpie sandboxed iframe) -> 200 WITH ACAO header
+    const rNullWithTok = await rawRequest({
+      reqPath: "/api/usage",
+      headers: { Host: ownHost, Origin: "null", "X-Agy-Token": svc.uiToken },
+    });
+    assert.equal(rNullWithTok.status, 200);
+    assert.equal(rNullWithTok.headers["access-control-allow-origin"], "*");
+    assert.equal(rNullWithTok.text.includes(svc.store.t3.managementKey), false);
+
+    // 2c. OPTIONS preflight on /api/usage -> 204 with CORS headers allowing X-Agy-Token
+    const rOpt = await rawRequest({
+      method: "OPTIONS",
+      reqPath: "/api/usage",
+      headers: { Host: ownHost, Origin: "null" },
+    });
+    assert.equal(rOpt.status, 204);
+    assert.equal(rOpt.headers["access-control-allow-origin"], "*");
+    assert.match(String(rOpt.headers["access-control-allow-headers"] || ""), /X-Agy-Token/i);
+
+    // 2d. GET /ui/ injects <meta name="agy-token"> with no-store and NO ACAO header
+    const rUi = await rawRequest({
+      reqPath: "/ui/",
+      headers: { Host: ownHost },
+    });
+    assert.equal(rUi.status, 200);
+    assert.equal(rUi.headers["cache-control"], "no-store");
+    assert.equal(rUi.headers["access-control-allow-origin"], undefined);
+    assert.ok(rUi.text.includes(`<meta name="agy-token" content="${svc.uiToken}">`));
+
+    // 3. POST /api/refresh with text/plain (even with token) -> 403, no agy run
     const r3a = await rawRequest({
       method: "POST",
       reqPath: "/api/refresh",
@@ -130,7 +162,7 @@ test("HTTP service blocks cross-origin, DNS rebinding, non-JSON POSTs, and never
     const r3b = await rawRequest({
       method: "POST",
       reqPath: "/api/refresh",
-      headers: { Host: ownHost, "Content-Type": "text/plain" },
+      headers: { Host: ownHost, "Content-Type": "text/plain", "X-Agy-Token": svc.uiToken },
       body: "{}",
     });
     assert.equal(r3b.status, 403);
@@ -156,26 +188,31 @@ test("HTTP service blocks cross-origin, DNS rebinding, non-JSON POSTs, and never
     assert.equal(r5.status, 403);
     assert.equal(svc.store.aliases.default, undefined);
 
-    // 6. GET /api/usage with DNS-rebound Host -> 403
+    // 6. GET /api/usage and /ui/ with DNS-rebound Host -> 403
     const r6 = await rawRequest({
       reqPath: "/api/usage",
-      headers: { Host: `evil.example:${svc.port}` },
+      headers: { Host: `evil.example:${svc.port}`, "X-Agy-Token": svc.uiToken },
     });
     assert.equal(r6.status, 403);
+    const r6ui = await rawRequest({
+      reqPath: "/ui/",
+      headers: { Host: `evil.example:${svc.port}` },
+    });
+    assert.equal(r6ui.status, 403);
 
-    // 7. Same-origin legitimate requests succeed, have no ACAO, and never leak managementKey
+    // 7. Legitimate requests with token succeed, carry ACAO *, and never leak managementKey
     const okStatus = await rawRequest({
       reqPath: "/api/t3/status",
-      headers: { Host: ownHost, Origin: ownOrigin },
+      headers: { Host: ownHost, Origin: ownOrigin, "X-Agy-Token": svc.uiToken },
     });
     assert.equal(okStatus.status, 200);
-    assert.equal(okStatus.headers["access-control-allow-origin"], undefined);
+    assert.equal(okStatus.headers["access-control-allow-origin"], "*");
     const statusJson = JSON.parse(okStatus.text);
     assert.equal("managementKey" in statusJson, false);
 
     const okUsage = await rawRequest({
       reqPath: "/api/usage",
-      headers: { Host: ownHost, Origin: ownOrigin },
+      headers: { Host: ownHost, Origin: ownOrigin, "X-Agy-Token": svc.uiToken },
     });
     assert.equal(okUsage.status, 200);
     assert.equal(okUsage.text.includes(svc.store.t3.managementKey), false);
@@ -183,10 +220,16 @@ test("HTTP service blocks cross-origin, DNS rebinding, non-JSON POSTs, and never
     const okWire = await rawRequest({
       method: "POST",
       reqPath: "/api/t3/wire",
-      headers: { Host: ownHost, Origin: ownOrigin, "Content-Type": "application/json" },
+      headers: {
+        Host: ownHost,
+        Origin: "null",
+        "Content-Type": "application/json",
+        "X-Agy-Token": svc.uiToken,
+      },
       body: "{}",
     });
     assert.equal(okWire.status, 200);
+    assert.equal(okWire.headers["access-control-allow-origin"], "*");
     const wiredSettings = JSON.parse(fs.readFileSync(t3SettingsPath, "utf8"));
     assert.ok(wiredSettings.usageLimitSources["magpie-agy-usage"]);
   } finally {

@@ -77,8 +77,14 @@
       });
   }
 
-  async function apiFetch(relPath, init) {
-    const res = await fetch(`../api/${relPath.replace(/^\/+/, "")}`, init);
+  const UI_TOKEN = document.querySelector('meta[name="agy-token"]')?.getAttribute("content") || "";
+
+  async function apiFetch(relPath, init = {}) {
+    const headers = new Headers(init.headers || {});
+    if (UI_TOKEN) {
+      headers.set("X-Agy-Token", UI_TOKEN);
+    }
+    const res = await fetch(`../api/${relPath.replace(/^\/+/, "")}`, { ...init, headers });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error(data?.error || `HTTP ${res.status}`);

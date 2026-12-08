@@ -57,7 +57,7 @@
         signal: controller.signal,
       });
       clearTimeout(timer);
-      if (isCrossOrigin || res.ok) {
+      if (isCrossOrigin || res.ok || res.status === 403) {
         healthy = true;
         break;
       }
