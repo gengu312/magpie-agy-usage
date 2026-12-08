@@ -31,7 +31,7 @@
   const normalizedBase = String(base).replace(/\/+$/, "");
   const hash = encodeURIComponent(JSON.stringify(bootPayload));
   const targetUrl = `${normalizedBase}/ui/#boot=${hash}`;
-  const healthUrl = `${normalizedBase}/api/health`;
+  const healthUrl = `${normalizedBase}/ui/icon.svg`;
   const bootEl = document.getElementById("boot");
   const isZh = String(bootPayload.lang || "").toLowerCase().startsWith("zh");
 

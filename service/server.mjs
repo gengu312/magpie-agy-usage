@@ -66,6 +66,8 @@ function sendUiHtml(res, filePath, uiToken) {
     res.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* file: app: tauri: magpie:",
     });
     res.end(injected);
   } catch {
@@ -138,7 +140,11 @@ export function createApp(options = {}) {
     options.store ||
     new QuotaStore({
       agyBin,
+      dataDir: options.dataDir,
+      magpieDir: options.magpieDir,
+      dataDirMode: options.dataDirMode,
       cacheFile: options.cacheFile,
+      homesRoot: options.homesRoot,
       cooldownMs: options.cooldownMs || DEFAULT_COOLDOWN_MS,
       now: options.now,
       runner: options.runner,
@@ -228,7 +234,7 @@ export function createApp(options = {}) {
 
     if (url.pathname.startsWith("/api/")) {
       if (!hasValidUiToken(req, uiToken)) {
-        sendJson(res, 403, { ok: false, error: "Forbidden: invalid UI token" });
+        sendJson(res, 403, { ok: false, code: "INVALID_UI_TOKEN", error: "Forbidden: invalid UI token" });
         return;
       }
     }
@@ -263,6 +269,8 @@ export function createApp(options = {}) {
         {
           ok: true,
           cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
+          dataDir: store.dataDir,
+          dataDirMode: store.dataDirMode,
           ...pub,
           t3Status,
           instances: store.snapshot(instances),

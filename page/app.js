@@ -94,7 +94,7 @@
 
   async function isServiceReachable() {
     try {
-      await fetch("../api/health", { mode: "no-cors", cache: "no-store" });
+      await fetch("./icon.svg", { mode: "no-cors", cache: "no-store" });
       return true;
     } catch {
       return false;
@@ -117,10 +117,10 @@
       }
       throw err;
     }
-    if (res.status === 403) {
+    const data = await res.json().catch(() => null);
+    if (res.status === 403 && data?.code === "INVALID_UI_TOKEN") {
       tryReloadForFreshToken();
     }
-    const data = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error(data?.error || `HTTP ${res.status}`);
     }
@@ -487,6 +487,15 @@
       title.textContent = V.instanceTitle(inst, state.lang);
       title.title = title.textContent;
 
+      const t3Origin = V.t3OriginText(inst, state.lang);
+      let originEl = null;
+      if (t3Origin) {
+        originEl = document.createElement("div");
+        originEl.className = "card-origin";
+        originEl.textContent = t3Origin;
+        originEl.title = t3Origin;
+      }
+
       const badgesRow = document.createElement("div");
       badgesRow.className = "card-badges";
 
@@ -519,7 +528,11 @@
       const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
       meta.textContent = `${updatedStr} · ${cdStr}`;
 
-      left.append(title, badgesRow, meta);
+      if (originEl) {
+        left.append(title, originEl, badgesRow, meta);
+      } else {
+        left.append(title, badgesRow, meta);
+      }
       headLeft.append(left);
 
       const headActions = document.createElement("div");
@@ -566,6 +579,22 @@
         const editor = document.createElement("div");
         editor.className = "card-editor";
 
+        if (t3Origin) {
+          const originRow = document.createElement("div");
+          originRow.className = "editor-row";
+          const originLbl = document.createElement("span");
+          originLbl.className = "editor-label";
+          originLbl.textContent = t.t3OriginLabel;
+          const originVal = document.createElement("span");
+          originVal.className = "editor-static";
+          originVal.textContent =
+            inst.t3DisplayName && inst.instanceId && inst.t3DisplayName !== inst.instanceId
+              ? `${inst.t3DisplayName} (${inst.instanceId})`
+              : inst.t3DisplayName || inst.label || inst.instanceId;
+          originRow.append(originLbl, originVal);
+          editor.append(originRow);
+        }
+
         const aliasRow = document.createElement("div");
         aliasRow.className = "editor-row";
         const aliasLbl = document.createElement("span");
@@ -575,7 +604,7 @@
         aliasInput.type = "text";
         aliasInput.className = "editor-input";
         aliasInput.maxLength = 48;
-        aliasInput.placeholder = t.aliasPlaceholder;
+        aliasInput.placeholder = inst.t3DisplayName || t.aliasPlaceholder;
         aliasInput.value = inst.alias || state.aliases[inst.id] || "";
         aliasInput.addEventListener("input", () => saveAlias(inst.id, aliasInput.value));
         aliasInput.addEventListener("keydown", (e) => {

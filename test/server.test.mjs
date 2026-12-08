@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { getDefaultDataDir, resolveDataDir } from "../service/ratelimit.mjs";
 import { startService } from "../service/server.mjs";
 
 test("startService takes over port automatically after Magpie rolling restart", async () => {
@@ -232,6 +233,55 @@ test("HTTP service blocks cross-origin, DNS rebinding, non-JSON POSTs, and never
     assert.equal(okWire.headers["access-control-allow-origin"], "*");
     const wiredSettings = JSON.parse(fs.readFileSync(t3SettingsPath, "utf8"));
     assert.ok(wiredSettings.usageLimitSources["magpie-agy-usage"]);
+  } finally {
+    await svc.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("resolveDataDir prefers Magpie directory in auto mode and supports default fallback", () => {
+  const customMagpieDir = path.join(os.tmpdir(), "custom-magpie-profile");
+  const expectedCustom = path.join(path.resolve(customMagpieDir), "plugin-data", "magpie-agy-usage");
+  assert.equal(resolveDataDir({ magpieDir: customMagpieDir, dataDirMode: "auto" }), expectedCustom);
+  assert.equal(resolveDataDir({ magpieDir: "", dataDirMode: "auto" }), getDefaultDataDir());
+  assert.equal(resolveDataDir({ magpieDir: customMagpieDir, dataDirMode: "default" }), getDefaultDataDir());
+});
+
+test("UI sets frame-ancestors CSP, /ui/icon.svg is token-free, and token 403 includes INVALID_UI_TOKEN", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-opts-"));
+  const customMagpieDir = path.join(tmpDir, "magpie-profile");
+  const svc = await startService({
+    port: 0,
+    host: "127.0.0.1",
+    quiet: true,
+    magpieDir: customMagpieDir,
+    dataDirMode: "auto",
+    discoverInstances: () => [],
+  });
+  try {
+    const uiRes = await fetch(`http://127.0.0.1:${svc.port}/ui/`);
+    assert.equal(uiRes.status, 200);
+    const csp = uiRes.headers.get("content-security-policy") || "";
+    assert.ok(csp.includes("frame-ancestors"));
+    assert.ok(csp.includes("http://127.0.0.1:*"));
+
+    const iconRes = await fetch(`http://127.0.0.1:${svc.port}/ui/icon.svg`);
+    assert.equal(iconRes.status, 200);
+
+    const badTokenRes = await fetch(`http://127.0.0.1:${svc.port}/api/usage`, {
+      headers: { "X-Agy-Token": "wrong-token" },
+    });
+    assert.equal(badTokenRes.status, 403);
+    const badJson = await badTokenRes.json();
+    assert.equal(badJson.code, "INVALID_UI_TOKEN");
+
+    const okUsage = await fetch(`http://127.0.0.1:${svc.port}/api/usage`, {
+      headers: { "X-Agy-Token": svc.uiToken },
+    });
+    assert.equal(okUsage.status, 200);
+    const usageJson = await okUsage.json();
+    assert.equal(usageJson.dataDir, path.join(customMagpieDir, "plugin-data", "magpie-agy-usage"));
+    assert.equal(usageJson.dataDirMode, "auto");
   } finally {
     await svc.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

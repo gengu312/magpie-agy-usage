@@ -18,18 +18,34 @@ export const ALLOWED_AUTO_REFRESH_MINUTES = new Set([0, 5, 15, 30, 60]);
 export const ALLOWED_VIEW_MODES = new Set(["cards", "list"]);
 export const CLI_TIMEOUT_MS = 20_000;
 
-export function getDataDir() {
-  if (process.env.MAGPIE_AGY_DATA_DIR) {
-    return process.env.MAGPIE_AGY_DATA_DIR;
-  }
+export function getDefaultDataDir() {
   return path.join(os.homedir(), ".config", "magpie", "plugin-data", "magpie-agy-usage");
 }
 
-export function getDefaultCachePath() {
+export function resolveDataDir(options = {}) {
+  if (typeof options.dataDir === "string" && options.dataDir.trim()) {
+    return path.resolve(options.dataDir.trim());
+  }
+  if (process.env.MAGPIE_AGY_DATA_DIR) {
+    return process.env.MAGPIE_AGY_DATA_DIR;
+  }
+  const mode = options.dataDirMode === "default" ? "default" : "auto";
+  const magpieDir = typeof options.magpieDir === "string" ? options.magpieDir.trim() : "";
+  if (mode === "auto" && magpieDir) {
+    return path.join(path.resolve(magpieDir), "plugin-data", "magpie-agy-usage");
+  }
+  return getDefaultDataDir();
+}
+
+export function getDataDir(options = {}) {
+  return resolveDataDir(options);
+}
+
+export function getDefaultCachePath(options = {}) {
   if (process.env.MAGPIE_AGY_CACHE_FILE) {
     return process.env.MAGPIE_AGY_CACHE_FILE;
   }
-  return path.join(getDataDir(), "cache.json");
+  return path.join(resolveDataDir(options), "cache.json");
 }
 
 function ensureSymlink(target, linkPath) {
@@ -99,8 +115,8 @@ export function buildCliEnv(instance, baseEnv = process.env, homesRoot) {
   return env;
 }
 
-export async function runOfficialAgyUsage(instance, agyBin) {
-  const env = buildCliEnv(instance);
+export async function runOfficialAgyUsage(instance, agyBin, homesRoot) {
+  const env = buildCliEnv(instance, homesRoot);
   const { stdout } = await execFileAsync(agyBin, ["usage", "--json"], {
     env,
     timeout: CLI_TIMEOUT_MS,
@@ -111,7 +127,14 @@ export async function runOfficialAgyUsage(instance, agyBin) {
 
 export class QuotaStore {
   constructor(options = {}) {
-    this.cacheFile = options.cacheFile || getDefaultCachePath();
+    this.dataDirMode = options.dataDirMode === "default" ? "default" : "auto";
+    this.dataDir = resolveDataDir({
+      dataDir: options.dataDir,
+      magpieDir: options.magpieDir,
+      dataDirMode: this.dataDirMode,
+    });
+    this.cacheFile = options.cacheFile || getDefaultCachePath({ dataDir: this.dataDir });
+    this.homesRoot = options.homesRoot || path.join(this.dataDir, "homes");
     this.cooldownMs = Math.max(DEFAULT_COOLDOWN_MS, Number(options.cooldownMs) || DEFAULT_COOLDOWN_MS);
     this.now = options.now || (() => Date.now());
     this.runner = options.runner || runOfficialAgyUsage;
@@ -352,6 +375,7 @@ export class QuotaStore {
       return {
         id: inst.id,
         instanceId: inst.instanceId || null,
+        t3DisplayName: inst.t3DisplayName || null,
         label: inst.label,
         alias: this.aliases[inst.id] || "",
         source: inst.source,
@@ -418,7 +442,7 @@ export class QuotaStore {
       this.#saveCache();
 
       try {
-        const data = await this.runner(instance, this.agyBin);
+        const data = await this.runner(instance, this.agyBin, this.homesRoot);
         this.records[instance.id] = {
           lastAttemptAt: attemptAt,
           lastFetchedAt: this.now(),
