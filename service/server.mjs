@@ -67,7 +67,7 @@ function sendUiHtml(res, filePath, uiToken) {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Content-Security-Policy":
-        "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* file: app: tauri: magpie:",
+        "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* wails: http://wails.localhost http://wails.localhost:* https://wails.localhost https://wails.localhost:* file: app: tauri: magpie:",
     });
     res.end(injected);
   } catch {

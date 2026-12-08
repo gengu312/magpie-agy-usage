@@ -264,6 +264,8 @@ test("UI sets frame-ancestors CSP, /ui/icon.svg is token-free, and token 403 inc
     const csp = uiRes.headers.get("content-security-policy") || "";
     assert.ok(csp.includes("frame-ancestors"));
     assert.ok(csp.includes("http://127.0.0.1:*"));
+    assert.ok(csp.includes("wails:"));
+    assert.ok(csp.includes("http://wails.localhost"));
 
     const iconRes = await fetch(`http://127.0.0.1:${svc.port}/ui/icon.svg`);
     assert.equal(iconRes.status, 200);
