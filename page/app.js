@@ -221,7 +221,11 @@
 
   async function wireT3() {
     try {
-      const res = await apiFetch("t3/wire", { method: "POST" });
+      const res = await apiFetch("t3/wire", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
       if (res?.t3Status) state.t3Status = res.t3Status;
       state.error = null;
     } catch (err) {
@@ -232,7 +236,11 @@
 
   async function unwireT3() {
     try {
-      const res = await apiFetch("t3/unwire", { method: "POST" });
+      const res = await apiFetch("t3/unwire", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
       if (res?.t3Status) state.t3Status = res.t3Status;
       state.error = null;
     } catch (err) {
@@ -245,7 +253,7 @@
     if (state.t3Manual) return state.t3Manual;
     try {
       const res = await apiFetch("t3/status");
-      state.t3Manual = { url: res.url, managementKey: res.managementKey };
+      state.t3Manual = { url: res.url };
       return state.t3Manual;
     } catch {
       return null;
@@ -820,16 +828,27 @@
       const info = await loadT3ManualInfo();
       if (!info) return;
       grid.replaceChildren();
-      for (const [lbl, val] of [
-        [t.t3UrlLabel, info.url],
-        [t.t3KeyLabel, info.managementKey],
-      ]) {
+      const rows = [[t.t3UrlLabel, info.url, true]];
+      const isZh = String(state.lang || "").toLowerCase().startsWith("zh");
+      rows.push([
+        t.t3KeyLabel,
+        isZh
+          ? "保存在 ~/.config/magpie/plugin-data/magpie-agy-usage/cache.json（推荐直接点上方同步按钮）"
+          : "Stored in ~/.config/magpie/plugin-data/magpie-agy-usage/cache.json (use the Sync button above)",
+        false,
+      ]);
+      for (const [lbl, val, copyable] of rows) {
         const row = document.createElement("div");
         row.className = "t3-kv";
         const span = document.createElement("span");
         span.textContent = `${lbl}:`;
         const code = document.createElement("code");
         code.textContent = val || "";
+        if (!copyable) {
+          row.append(span, code);
+          grid.appendChild(row);
+          continue;
+        }
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.className = "btn small";

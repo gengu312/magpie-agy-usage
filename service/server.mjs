@@ -35,9 +35,6 @@ function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
   });
   res.end(payload);
 }
@@ -48,13 +45,32 @@ function sendAsset(res, filePath, contentType) {
     res.writeHead(200, {
       "Content-Type": contentType,
       "Cache-Control": "no-store",
-      "Access-Control-Allow-Origin": "*",
     });
     res.end(content);
   } catch {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Not found");
   }
+}
+
+function isAllowedLoopbackOrigin(originHeader, activePort) {
+  const raw = String(originHeader ?? "").trim().toLowerCase();
+  if (!raw || raw === "null") return false;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  return isAllowedLoopbackHost(parsed.host, activePort);
+}
+
+function hasJsonContentType(req) {
+  const raw = String(req?.headers?.["content-type"] || "").trim().toLowerCase();
+  if (!raw) return false;
+  const mediaType = raw.split(";")[0].trim();
+  return mediaType === "application/json";
 }
 
 function readJsonBody(req) {
@@ -98,28 +114,44 @@ export function createApp(options = {}) {
       runner: options.runner,
     });
 
-  const getPort = options.getPort || (() => Number(options.port || DEFAULT_PORT));
+  let server = null;
+  const getPort =
+    options.getPort ||
+    (() => {
+      const addr = server && typeof server.address === "function" ? server.address() : null;
+      if (addr && typeof addr === "object" && addr.port) return Number(addr.port);
+      return Number(options.port || DEFAULT_PORT);
+    });
   const t3SettingsPath = options.t3SettingsPath;
 
   const requestHandler = async (req, res) => {
+    const activePort = getPort();
+    if (activePort && !isAllowedLoopbackHost(req.headers.host, activePort)) {
+      sendJson(res, 403, { ok: false, error: "Forbidden host" });
+      return;
+    }
+
+    if (req.headers.origin !== undefined) {
+      if (!activePort || !isAllowedLoopbackOrigin(req.headers.origin, activePort)) {
+        sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+        return;
+      }
+    }
+
     if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      });
+      res.writeHead(405, { "Cache-Control": "no-store" });
       res.end();
+      return;
+    }
+
+    if (req.method === "POST" && !hasJsonContentType(req)) {
+      sendJson(res, 403, { ok: false, error: "Content-Type must be application/json" });
       return;
     }
 
     const url = new URL(req.url || "/", "http://127.0.0.1");
 
     if (req.method === "GET" && (url.pathname === T3_QUOTAS_PATH || url.pathname === `${T3_QUOTAS_PATH}/`)) {
-      const activePort = getPort();
-      if (activePort && !isAllowedLoopbackHost(req.headers.host, activePort)) {
-        sendJson(res, 403, { error: "Forbidden host" });
-        return;
-      }
       if (!isAuthorizedBearer(req, store.t3.managementKey)) {
         sendJson(res, 401, { error: "Unauthorized: invalid management key" });
         return;
@@ -181,7 +213,6 @@ export function createApp(options = {}) {
       sendJson(res, 200, {
         ok: true,
         ...status,
-        managementKey: store.t3.managementKey,
         sidebarMode: store.t3.sidebarMode,
         sortBy: store.t3.sortBy,
       });
@@ -275,7 +306,7 @@ export function createApp(options = {}) {
     sendJson(res, 404, { ok: false, error: "Not found" });
   };
 
-  const server = http.createServer(requestHandler);
+  server = http.createServer(requestHandler);
   return { server, store, getInstances, createServer: () => http.createServer(requestHandler) };
 }
 

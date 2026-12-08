@@ -40,14 +40,24 @@
   }
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let isCrossOrigin = false;
+  try {
+    isCrossOrigin = new URL(healthUrl, location.href).origin !== location.origin;
+  } catch {
+    isCrossOrigin = true;
+  }
   let healthy = false;
   for (let attempt = 0; attempt < 15; attempt += 1) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 1000);
-      const res = await fetch(healthUrl, { cache: "no-store", signal: controller.signal });
+      const res = await fetch(healthUrl, {
+        cache: "no-store",
+        mode: isCrossOrigin ? "no-cors" : "same-origin",
+        signal: controller.signal,
+      });
       clearTimeout(timer);
-      if (res.ok) {
+      if (isCrossOrigin || res.ok) {
         healthy = true;
         break;
       }
