@@ -114,12 +114,16 @@ test("buildT3QuotaResponse all-mark-active marks active instance, applies aliase
   assert.equal(acc1.windows[4].label, "○ 备用 · Gemini 5h");
   assert.equal(acc1.windows[4].usedPercent, 10);
 
-  // Perspective 2: antigravity_2 active
+  // Perspective 2: antigravity_2 active (keeps user order: 主力 first with ○, 备用 second with ●)
   const acc2 = res.accounts[1];
   assert.equal(acc2.providerInstanceId, "antigravity_2");
   assert.equal(acc2.label, "备用");
-  assert.equal(acc2.windows[0].label, "● 备用 · Gemini 5h");
-  assert.equal(acc2.windows[1].label, "○ 主力 · Gemini 5h");
+  assert.equal(acc2.windows.length, 5);
+  assert.equal(acc2.windows[0].label, "○ 主力 · Gemini 5h");
+  assert.equal(acc2.windows[1].label, "○ 主力 · Claude 5h");
+  assert.equal(acc2.windows[2].label, "○ 主力 · Gemini 7d");
+  assert.equal(acc2.windows[3].label, "○ 主力 · Claude 7d");
+  assert.equal(acc2.windows[4].label, "● 备用 · Gemini 5h");
 
   // Explicit by-model ordering
   const byModel = buildT3QuotaResponse(sampleSnapshot, {

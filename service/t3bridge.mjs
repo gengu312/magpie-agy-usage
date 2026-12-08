@@ -147,8 +147,8 @@ function buildWindowsForInstance(inst, { filter, prefix = "", idPrefix = "", sor
  * Modes:
  * - `all-mark-active`: For each discovered T3 Antigravity `providerInstanceId`,
  *   emits one bound account whose windows include ALL visible instances in the
- *   user's chosen order, with the currently active instance pinned to the top
- *   and prefixed with `★`.
+ *   user's chosen order (no reordering), marking the currently active instance
+ *   in-place with `●` and others with `○`.
  * - `per-instance`: Emits one account per visible instance, bound to its own
  *   `providerInstanceId` (if it is a T3 instance).
  */
@@ -193,7 +193,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
       const ordered =
         sidebarMode === "others-only"
           ? visible.filter((i) => i.id !== ownerInst.id)
-          : [ownerInst, ...visible.filter((i) => i.id !== ownerInst.id)];
+          : visible;
       const windows = [];
 
       for (const inst of ordered) {
