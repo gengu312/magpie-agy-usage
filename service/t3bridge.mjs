@@ -205,11 +205,13 @@ function buildWindowsForInstance(
 
 function buildWindowsForExtraAccount(
   acct,
-  { groupLabels = {}, includeAccountName = false, idPrefix = "", sortBy = "by-window" },
+  { groupLabels = {}, aliases = {}, includeAccountName = false, marker = "", idPrefix = "", sortBy = "by-window" },
 ) {
   const rawWindows = Array.isArray(acct?.windows) ? acct.windows : [];
   const provKey = String(acct?.provider || "").toLowerCase();
   const provLabel = groupLabels[provKey] || defaultProviderDisplayName(provKey);
+  const customAlias =
+    aliases && typeof aliases[acct.id] === "string" ? aliases[acct.id].trim() : "";
   const windows = [];
 
   for (let i = 0; i < rawWindows.length; i += 1) {
@@ -219,8 +221,13 @@ function buildWindowsForExtraAccount(
     const is7d = w.window === "weekly";
     const winShort = is5h ? "5h" : is7d ? "7d" : String(w.name || w.window || "").trim();
     const kind = is5h ? "session" : is7d ? "weekly" : "other";
-    const baseName = includeAccountName && acct.label ? `${provLabel} (${acct.label})` : provLabel;
-    const label = `${baseName} ${winShort}`.trim();
+    const baseName = customAlias
+      ? customAlias
+      : includeAccountName && acct.label
+        ? `${provLabel} (${acct.label})`
+        : provLabel;
+    const core = `${baseName} · ${winShort}`.trim();
+    const label = marker ? `${marker} ${core}` : core;
     const usedPercent =
       Number.isFinite(Number(w.usedPercent))
         ? Math.round(Math.max(0, Math.min(100, Number(w.usedPercent))) * 10) / 10
@@ -393,7 +400,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
 
       // Attach extra provider windows to matching T3 instances and (if enabled) cross-forward to other chats
       const attachedExtraIdsByT3Id = new Map();
-      const attachExtraToT3 = (t3Inst, acct) => {
+      const attachExtraToT3 = (t3Inst, acct, isMatch) => {
         const t3Id = t3Inst.id;
         if (!attachedExtraIdsByT3Id.has(t3Id)) {
           attachedExtraIdsByT3Id.set(t3Id, new Set());
@@ -403,9 +410,12 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
         seen.add(acct.id);
 
         const includeAccountName = (countByProvider.get(acct.provider) || 0) > 1;
+        const marker = sidebarMode === "all-mark-active" ? (isMatch ? "●" : "○") : "";
         const extraWins = buildWindowsForExtraAccount(acct, {
           groupLabels,
+          aliases,
           includeAccountName,
+          marker,
           idPrefix: `${t3Id}:`,
           sortBy,
         });
@@ -432,7 +442,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
             extraProviders.forwardToOtherChats &&
             (forwardTargetSet.size === 0 || forwardTargetSet.has(t3Inst.id));
           if (isMatch || shouldForward) {
-            attachExtraToT3(t3Inst, extra);
+            attachExtraToT3(t3Inst, extra, isMatch);
           }
         }
       }
@@ -443,7 +453,9 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           const includeAccountName = (countByProvider.get(extra.provider) || 0) > 1;
           const extraWins = buildWindowsForExtraAccount(extra, {
             groupLabels,
+            aliases,
             includeAccountName,
+            marker: sidebarMode === "all-mark-active" ? "○" : "",
             idPrefix: "ext:",
             sortBy,
           });

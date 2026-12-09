@@ -204,12 +204,24 @@
 
     // Update card title in-place without destroying the focused input
     const card = document.querySelector(`.card[data-inst-id="${CSS.escape(instId)}"]`);
-    if (card && inst) {
+    if (card) {
       const titleEl = card.querySelector(".card-title");
       if (titleEl) {
-        const txt = V.instanceTitle(inst, state.lang);
-        titleEl.textContent = txt;
-        titleEl.title = txt;
+        if (inst) {
+          const txt = V.instanceTitle(inst, state.lang);
+          titleEl.textContent = txt;
+          titleEl.title = txt;
+        } else {
+          const extra = state.extraAccounts.find((a) => a.id === instId);
+          if (extra) {
+            const provDisplay =
+              state.groupLabels[extra.provider] ||
+              extra.provider.charAt(0).toUpperCase() + extra.provider.slice(1);
+            const txt = clean || `${provDisplay} · ${extra.label}`;
+            titleEl.textContent = txt;
+            titleEl.title = txt;
+          }
+        }
       }
     }
 
@@ -798,22 +810,44 @@
     container.replaceChildren(...cards);
 
     const hiddenBar = $("hiddenBar");
-    if (hiddenList.length > 0) {
+    const hiddenSet = new Set(state.hidden);
+    const hiddenExtras = state.extraProviders.enabled
+      ? state.extraAccounts.filter((a) => a && hiddenSet.has(a.id))
+      : [];
+    const totalHidden = hiddenList.length + hiddenExtras.length;
+    if (totalHidden > 0) {
       hiddenBar.hidden = false;
       const label = document.createElement("span");
-      label.textContent = `${t.hiddenLabel} (${hiddenList.length}):`;
-      const chips = hiddenList.map((inst) => {
-        const chip = document.createElement("span");
-        chip.className = "hidden-chip";
-        const name = document.createElement("span");
-        name.textContent = V.instanceTitle(inst, state.lang);
-        const showBtn = document.createElement("button");
-        showBtn.type = "button";
-        showBtn.textContent = t.showItem;
-        showBtn.addEventListener("click", () => showInstance(inst.id));
-        chip.append(name, showBtn);
-        return chip;
-      });
+      label.textContent = `${t.hiddenLabel} (${totalHidden}):`;
+      const chips = [
+        ...hiddenList.map((inst) => {
+          const chip = document.createElement("span");
+          chip.className = "hidden-chip";
+          const name = document.createElement("span");
+          name.textContent = V.instanceTitle(inst, state.lang);
+          const showBtn = document.createElement("button");
+          showBtn.type = "button";
+          showBtn.textContent = t.showItem;
+          showBtn.addEventListener("click", () => showInstance(inst.id));
+          chip.append(name, showBtn);
+          return chip;
+        }),
+        ...hiddenExtras.map((acct) => {
+          const chip = document.createElement("span");
+          chip.className = "hidden-chip";
+          const name = document.createElement("span");
+          const provDisplay =
+            state.groupLabels[acct.provider] ||
+            acct.provider.charAt(0).toUpperCase() + acct.provider.slice(1);
+          name.textContent = state.aliases[acct.id] || `${provDisplay} · ${acct.label}`;
+          const showBtn = document.createElement("button");
+          showBtn.type = "button";
+          showBtn.textContent = t.showItem;
+          showBtn.addEventListener("click", () => showInstance(acct.id));
+          chip.append(name, showBtn);
+          return chip;
+        }),
+      ];
       hiddenBar.replaceChildren(label, ...chips);
     } else {
       hiddenBar.hidden = true;
@@ -903,6 +937,15 @@
       { key: "claude", label: t.labelClaude, placeholder: "Claude" },
       { key: "codex", label: t.labelCodex, placeholder: "Codex" },
     ];
+    const seenNameKeys = new Set(nameFields.map((f) => f.key));
+    for (const a of state.extraAccounts) {
+      const p = String(a?.provider || "").toLowerCase();
+      if (p && !seenNameKeys.has(p)) {
+        seenNameKeys.add(p);
+        const nice = p.charAt(0).toUpperCase() + p.slice(1);
+        nameFields.push({ key: p, label: nice, placeholder: nice });
+      }
+    }
     for (const f of nameFields) {
       const wrap = document.createElement("label");
       wrap.className = "settings-field";
@@ -1050,8 +1093,9 @@
       return;
     }
     const enabledSet = new Set(ep.enabledProviders || []);
+    const hiddenSet = new Set(state.hidden);
     const active = state.extraAccounts.filter(
-      (a) => a && (enabledSet.size === 0 || enabledSet.has(a.provider)),
+      (a) => a && !hiddenSet.has(a.id) && (enabledSet.size === 0 || enabledSet.has(a.provider)),
     );
     if (active.length === 0) {
       sec.hidden = true;
@@ -1076,6 +1120,7 @@
     for (const acct of active) {
       const card = document.createElement("article");
       card.className = "card";
+      card.dataset.instId = acct.id;
 
       const cHead = document.createElement("div");
       cHead.className = "card-head";
@@ -1088,15 +1133,72 @@
       const provDisplay =
         state.groupLabels[acct.provider] ||
         acct.provider.charAt(0).toUpperCase() + acct.provider.slice(1);
-      title.textContent = `${provDisplay} · ${acct.label}`;
-      title.title = title.textContent;
+      const defaultTitle = `${provDisplay} · ${acct.label}`;
+      title.textContent = state.aliases[acct.id] || defaultTitle;
+      title.title = defaultTitle;
       const srcBadge = document.createElement("span");
       srcBadge.className = "badge";
       srcBadge.textContent = acct.source === "local" ? t.sourceLocal : t.sourceMagpie;
       titleRow.append(title, srcBadge);
       left.append(titleRow);
-      cHead.append(left);
+
+      const cActions = document.createElement("div");
+      cActions.className = "card-head-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "icon-btn" + (state.editingIds.has(acct.id) ? " active" : "");
+      editBtn.title = t.editItem;
+      editBtn.setAttribute("aria-label", t.editItem);
+      editBtn.innerHTML =
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6.2 12l-3 .8.8-3 7.3-7.1z"/></svg>';
+      editBtn.addEventListener("click", () => {
+        if (state.editingIds.has(acct.id)) {
+          state.editingIds.delete(acct.id);
+        } else {
+          state.editingIds.add(acct.id);
+        }
+        render();
+      });
+
+      const hideBtn = document.createElement("button");
+      hideBtn.type = "button";
+      hideBtn.className = "icon-btn";
+      hideBtn.title = t.hideItem;
+      hideBtn.setAttribute("aria-label", t.hideItem);
+      hideBtn.innerHTML =
+        '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11M6.4 6.5a2.2 2.2 0 0 0 3.1 3.1M4.3 4.8C2.8 5.8 1.9 7.2 1.5 8c1 2.2 3.5 4 6.5 4 1.1 0 2.1-.2 3-.6M7.1 4.1c.3-.1.6-.1.9-.1 3 0 5.5 1.8 6.5 4-.4.9-1.1 1.8-2 2.5"/></svg>';
+      hideBtn.addEventListener("click", () => hideInstance(acct.id));
+
+      cActions.append(editBtn, hideBtn);
+      cHead.append(left, cActions);
       card.append(cHead);
+
+      if (state.editingIds.has(acct.id)) {
+        const editor = document.createElement("div");
+        editor.className = "card-editor";
+        const aliasRow = document.createElement("div");
+        aliasRow.className = "editor-row";
+        const aliasLbl = document.createElement("span");
+        aliasLbl.className = "editor-label";
+        aliasLbl.textContent = t.aliasLabel;
+        const aliasInput = document.createElement("input");
+        aliasInput.type = "text";
+        aliasInput.className = "editor-input";
+        aliasInput.maxLength = 48;
+        aliasInput.placeholder = defaultTitle;
+        aliasInput.value = state.aliases[acct.id] || "";
+        aliasInput.addEventListener("input", () => saveAlias(acct.id, aliasInput.value));
+        aliasInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            state.editingIds.delete(acct.id);
+            render();
+          }
+        });
+        aliasRow.append(aliasLbl, aliasInput);
+        editor.append(aliasRow);
+        card.append(editor);
+      }
 
       const groupEl = document.createElement("div");
       groupEl.className = "group";

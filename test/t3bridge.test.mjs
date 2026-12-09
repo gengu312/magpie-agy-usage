@@ -301,6 +301,8 @@ test("buildT3QuotaResponse defaults to clean per-instance, honors custom groupLa
   ];
   const fwdRes = buildT3QuotaResponse(sampleSnapshot, {
     hidden: ["default"],
+    sidebarMode: "all-mark-active",
+    aliases: { "magpie:codex:alice": "Codex主力" },
     groupLabels: { gemini: "Gemini 4", claude: "Claude 5.5", codex: "GPT Codex" },
     extraProviders: {
       enabled: true,
@@ -312,14 +314,22 @@ test("buildT3QuotaResponse defaults to clean per-instance, honors custom groupLa
     t3Instances: [
       { id: "antigravity", provider: "antigravity", displayName: "Antigravity 1" },
       { id: "magpie", provider: "claudeAgent", displayName: "Magpie · Claude" },
+      { id: "magpie-codex", provider: "codex", displayName: "Magpie · Codex" },
     ],
   });
 
+  // In Antigravity chat, Codex is cross-forwarded -> hollow circle ○
   const agyAcct = fwdRes.accounts.find((a) => a.providerInstanceId === "antigravity");
   assert.ok(agyAcct);
-  assert.ok(agyAcct.windows.some((w) => w.label === "GPT Codex 5h" && w.usedPercent === 10));
+  assert.ok(agyAcct.windows.some((w) => w.label === "○ Codex主力 · 5h" && w.usedPercent === 10));
 
+  // In Claude chat, Codex is cross-forwarded -> hollow circle ○
   const claudeChatAcct = fwdRes.accounts.find((a) => a.providerInstanceId === "magpie");
   assert.ok(claudeChatAcct);
-  assert.equal(claudeChatAcct.windows[0].label, "GPT Codex 5h");
+  assert.equal(claudeChatAcct.windows[0].label, "○ Codex主力 · 5h");
+
+  // In Codex chat, Codex is the active provider -> solid circle ●
+  const codexChatAcct = fwdRes.accounts.find((a) => a.providerInstanceId === "magpie-codex");
+  assert.ok(codexChatAcct);
+  assert.equal(codexChatAcct.windows[0].label, "● Codex主力 · 5h");
 });
