@@ -10,6 +10,8 @@
       editItem: "Customize",
       aliasLabel: "Display name",
       aliasPlaceholder: "Custom name (e.g. Main)",
+      t3OriginLabel: "T3 Code",
+      t3OriginFmt: (name, id) => (id && name && name !== id ? `T3: ${name} (${id})` : `T3: ${name || id}`),
       filterLabel: "Visible items",
       filterGemini: "Gemini",
       filterClaude: "Claude",
@@ -80,6 +82,8 @@
       editItem: "自定义条目",
       aliasLabel: "显示名称",
       aliasPlaceholder: "自定义简称（如：主力 / 备用）",
+      t3OriginLabel: "T3 原名",
+      t3OriginFmt: (name, id) => (id && name && name !== id ? `T3: ${name} (${id})` : `T3: ${name || id}`),
       filterLabel: "显示条目",
       filterGemini: "Gemini",
       filterClaude: "Claude",
@@ -153,7 +157,20 @@
     }
     const t = text(lang);
     if (inst?.id === "default") return t.defaultCliTitle;
+    if (typeof inst?.t3DisplayName === "string" && inst.t3DisplayName.trim()) {
+      return inst.t3DisplayName.trim();
+    }
     return inst?.label || inst?.id || "Antigravity";
+  }
+
+  function t3OriginText(inst, lang) {
+    if (inst?.source !== "t3") return "";
+    const t = text(lang);
+    const name =
+      typeof inst?.t3DisplayName === "string" && inst.t3DisplayName.trim()
+        ? inst.t3DisplayName.trim()
+        : inst?.label || inst?.instanceId || "";
+    return t.t3OriginFmt(name, inst?.instanceId || "");
   }
 
   function sortBuckets(buckets) {
@@ -256,6 +273,7 @@
   globalThis.AgyQuotaView = {
     text,
     instanceTitle,
+    t3OriginText,
     sortBuckets,
     formatPercent,
     toneForFraction,

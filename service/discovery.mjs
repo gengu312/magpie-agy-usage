@@ -229,6 +229,7 @@ export function discoverInstances(options = {}) {
       registerExternal({
         id: `t3:${instanceId}`,
         instanceId,
+        t3DisplayName: displayName,
         label,
         source: "t3",
         instanceDir,

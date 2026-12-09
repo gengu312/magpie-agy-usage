@@ -87,6 +87,7 @@ function resolveDisplayName(inst, aliases = {}) {
   const custom = aliases && typeof aliases[inst.id] === "string" ? aliases[inst.id].trim() : "";
   if (custom) return custom;
   if (inst.id === "default") return "Default CLI";
+  if (inst.t3DisplayName) return inst.t3DisplayName;
   if (inst.instanceId) return inst.instanceId;
   return inst.label || inst.id;
 }

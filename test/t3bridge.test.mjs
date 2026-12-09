@@ -264,3 +264,14 @@ test("HTTP GET /v1/t3/quotas enforces Bearer auth and returns HttpQuotaResponse 
   await svc.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("buildT3QuotaResponse falls back to t3DisplayName when alias is unset", () => {
+  const withDisplayName = [
+    { ...sampleSnapshot[0], t3DisplayName: "Antigrivity 1" },
+    { ...sampleSnapshot[1], t3DisplayName: "Antigrivity 2" },
+  ];
+  const res = buildT3QuotaResponse(withDisplayName, { aliases: {} });
+  assert.equal(res.accounts[0].label, "Antigrivity 1");
+  assert.equal(res.accounts[0].windows[0].label, "● Antigrivity 1 · Gemini 5h");
+  assert.equal(res.accounts[1].label, "Antigrivity 2");
+});
