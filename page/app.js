@@ -310,6 +310,18 @@
    * Updates countdowns, cooldown badges, and button states in-place every second
    * without tearing down DOM nodes (preserves click targets, drag state & hover tooltips).
    */
+  function formatCardMeta(inst, t, cdSec) {
+    const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
+    const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
+    const t3Origin = V.t3OriginText(inst, state.lang);
+    const parts = [];
+    if (t3Origin) {
+      parts.push(t3Origin.replace(/\s*\([^)]+\)\s*$/, ""));
+    }
+    parts.push(updatedStr.replace(/^(上次更新|Updated)\s*/i, ""), cdStr);
+    return parts.join(" · ");
+  }
+
   function tickTimers() {
     const t = V.text(state.lang);
     const nowMs = Date.now();
@@ -336,9 +348,7 @@
 
       const meta = card.querySelector("[data-role='meta']");
       if (meta) {
-        const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
-        const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
-        meta.textContent = `${updatedStr} · ${cdStr}`;
+        meta.textContent = formatCardMeta(inst, t, cdSec);
       }
 
       const btn = card.querySelector("[data-role='refresh-btn']");
@@ -482,28 +492,22 @@
       const left = document.createElement("div");
       left.className = "card-head-main";
 
+      const titleRow = document.createElement("div");
+      titleRow.className = "card-title-row";
+
       const title = document.createElement("h2");
       title.className = "card-title";
       title.textContent = V.instanceTitle(inst, state.lang);
       title.title = title.textContent;
+      titleRow.append(title);
 
       const t3Origin = V.t3OriginText(inst, state.lang);
-      let originEl = null;
-      if (t3Origin) {
-        originEl = document.createElement("div");
-        originEl.className = "card-origin";
-        originEl.textContent = t3Origin;
-        originEl.title = t3Origin;
-      }
 
-      const badgesRow = document.createElement("div");
-      badgesRow.className = "card-badges";
-
-      if (inst.isolated) {
+      if (inst.isolated && !t3Origin) {
         const isoBadge = document.createElement("span");
         isoBadge.className = "badge";
         isoBadge.textContent = inst.source === "acp" ? t.sourceIsolatedAcp : t.sourceIsolatedT3;
-        badgesRow.append(isoBadge);
+        titleRow.append(isoBadge);
       }
 
       if (Array.isArray(inst.sharedWith) && inst.sharedWith.length > 0) {
@@ -511,7 +515,7 @@
         const sharedBadge = document.createElement("span");
         sharedBadge.className = "badge shared";
         sharedBadge.textContent = t.sharedWith(names);
-        badgesRow.append(sharedBadge);
+        titleRow.append(sharedBadge);
       }
 
       const statusBadge = document.createElement("span");
@@ -519,20 +523,18 @@
       const s = computeStatusBadge(inst, cdSec, t);
       statusBadge.className = s.cls;
       statusBadge.textContent = s.text;
-      badgesRow.append(statusBadge);
+      titleRow.append(statusBadge);
 
       const meta = document.createElement("div");
       meta.className = "card-meta";
       meta.dataset.role = "meta";
       const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
-      const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
-      meta.textContent = `${updatedStr} · ${cdStr}`;
-
-      if (originEl) {
-        left.append(title, originEl, badgesRow, meta);
-      } else {
-        left.append(title, badgesRow, meta);
+      meta.textContent = formatCardMeta(inst, t, cdSec);
+      if (t3Origin) {
+        meta.title = `${t3Origin} · ${updatedStr}`;
       }
+
+      left.append(titleRow, meta);
       headLeft.append(left);
 
       const headActions = document.createElement("div");
@@ -587,10 +589,7 @@
           originLbl.textContent = t.t3OriginLabel;
           const originVal = document.createElement("span");
           originVal.className = "editor-static";
-          originVal.textContent =
-            inst.t3DisplayName && inst.instanceId && inst.t3DisplayName !== inst.instanceId
-              ? `${inst.t3DisplayName} (${inst.instanceId})`
-              : inst.t3DisplayName || inst.label || inst.instanceId;
+          originVal.textContent = t3Origin.replace(/^T3:\s*/, "");
           originRow.append(originLbl, originVal);
           editor.append(originRow);
         }
@@ -682,10 +681,9 @@
 
           const modelHint = V.stripGroupModelHint(group.description);
           if (modelHint) {
-            const gModels = document.createElement("div");
-            gModels.className = "group-models";
-            gModels.textContent = modelHint.replace(/,\s*/g, " · ");
-            gHead.append(gModels);
+            const cleanModels = modelHint.replace(/,\s*/g, " · ");
+            gTitle.title = cleanModels;
+            groupEl.title = cleanModels;
           }
 
           groupEl.append(gHead);

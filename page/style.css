@@ -45,39 +45,40 @@ html, body {
 }
 
 body {
-  padding: 20px 24px 32px;
-  font: 13px/1.45 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+  padding: 14px 20px 24px;
+  font: 13px/1.42 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+  -webkit-font-smoothing: antialiased;
 }
 
 .shell {
-  max-width: 1080px;
+  max-width: 1120px;
   margin: 0 auto;
 }
 
 .shell.single {
-  max-width: 760px;
+  max-width: 720px;
 }
 
 .top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 h1 {
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 600;
   margin: 0;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.018em;
 }
 
 .subtitle {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .actions {
@@ -191,8 +192,8 @@ h1 {
 /* Card grid layout */
 .instances {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
 }
 
 .instances.single {
@@ -203,19 +204,24 @@ h1 {
 .instances.list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .card {
   background: var(--pane);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 16px 18px;
+  border-radius: 11px;
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.025);
   transition: border-color 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+}
+
+.card:hover {
+  border-color: color-mix(in srgb, var(--line) 70%, var(--muted));
 }
 
 .card.dragging {
@@ -258,42 +264,50 @@ h1 {
 
 .card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .card-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+.card-head-actions .btn {
+  padding: 3px 10px;
+  font-size: 11.5px;
+  border-radius: 7px;
 }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   color: var(--muted);
+  opacity: 0.72;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 6px;
   cursor: pointer;
-  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 }
 
 .icon-btn:hover {
+  opacity: 1;
   color: var(--fg);
   background: var(--card);
   border-color: var(--line);
 }
 
 .icon-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
@@ -303,8 +317,8 @@ h1 {
 
 .card-head-left {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
   flex: 1;
 }
@@ -314,15 +328,22 @@ h1 {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+}
+
+.card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .card-title {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   margin: 0;
-  letter-spacing: -0.01em;
-  line-height: 1.35;
+  letter-spacing: -0.012em;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -349,14 +370,16 @@ h1 {
 .badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
+  line-height: 1.45;
   border: 1px solid var(--line);
   color: var(--muted);
   background: var(--card);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .badge.ok {
@@ -387,93 +410,100 @@ h1 {
 
 .card-meta {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.3;
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-error {
-  padding: 8px 11px;
+  padding: 7px 10px;
   border-radius: 8px;
   background: var(--red-soft);
   color: var(--red);
-  font-size: 12px;
+  font-size: 11.5px;
   word-break: break-word;
 }
 
 .groups {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
 }
 
 .group {
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 12px 14px;
+  border-radius: 9px;
+  padding: 9px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .group-head {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .group-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   margin: 0;
+  letter-spacing: -0.008em;
   white-space: nowrap;
 }
 
 .group-models {
   font-size: 11px;
   color: var(--muted);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .buckets {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .bucket {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .bucket.disabled {
-  opacity: 0.62;
+  opacity: 0.6;
 }
 
 .bucket-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 12.5px;
+  gap: 8px;
+  font-size: 12px;
 }
 
 .bucket-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   color: var(--fg);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .win-tag {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   font-family: var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-  padding: 1px 6px;
-  border-radius: 5px;
+  padding: 0 5px;
+  line-height: 1.5;
+  border-radius: 4px;
   background: var(--pane);
   border: 1px solid var(--line);
   color: var(--muted);
@@ -482,14 +512,14 @@ h1 {
 .bucket-values {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .pct {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .pct.good {
@@ -507,16 +537,16 @@ h1 {
 .pct.disabled {
   color: var(--muted);
   font-weight: 500;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .reset {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .bar {
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
   background: var(--line);
   overflow: hidden;
@@ -548,19 +578,19 @@ h1 {
 
 /* Compact list-mode overrides */
 .instances.list .card {
-  padding: 12px 14px;
-  gap: 10px;
+  padding: 10px 14px;
+  gap: 8px;
 }
 
 .instances.list .groups {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .instances.list .group {
-  padding: 9px 12px;
-  gap: 7px;
+  padding: 8px 11px;
+  gap: 6px;
 }
 
 .instances.list .group-models {
@@ -568,7 +598,7 @@ h1 {
 }
 
 .instances.list .buckets {
-  gap: 7px;
+  gap: 6px;
 }
 
 .instances.list .bucket {

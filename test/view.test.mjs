@@ -42,6 +42,10 @@ test("sortBuckets places 5h before weekly and instanceTitle localizes default CL
     V.t3OriginText({ id: "t3:antigravity", source: "t3", instanceId: "antigravity", t3DisplayName: "Antigrivity 1" }, "zh-CN"),
     "T3: Antigrivity 1 (antigravity)",
   );
+  assert.equal(
+    V.t3OriginText({ id: "t3:antigravity", source: "t3", instanceId: "antigravity", t3DisplayName: "Antigrivity 1 (antigravity)" }, "zh-CN"),
+    "T3: Antigrivity 1 (antigravity)",
+  );
   assert.equal(V.t3OriginText({ id: "default", source: "cli" }, "zh-CN"), "");
   assert.equal(
     V.disabledLabel(

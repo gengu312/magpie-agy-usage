@@ -11,7 +11,15 @@
       aliasLabel: "Display name",
       aliasPlaceholder: "Custom name (e.g. Main)",
       t3OriginLabel: "T3 Code",
-      t3OriginFmt: (name, id) => (id && name && name !== id ? `T3: ${name} (${id})` : `T3: ${name || id}`),
+      t3OriginFmt: (name, id) => {
+        const cleanName = String(name || "").trim();
+        const cleanId = String(id || "").trim();
+        if (!cleanName) return cleanId ? `T3: ${cleanId}` : "";
+        if (!cleanId || cleanName === cleanId || cleanName.includes(`(${cleanId})`)) {
+          return `T3: ${cleanName}`;
+        }
+        return `T3: ${cleanName} (${cleanId})`;
+      },
       filterLabel: "Visible items",
       filterGemini: "Gemini",
       filterClaude: "Claude",
@@ -83,7 +91,15 @@
       aliasLabel: "显示名称",
       aliasPlaceholder: "自定义简称（如：主力 / 备用）",
       t3OriginLabel: "T3 原名",
-      t3OriginFmt: (name, id) => (id && name && name !== id ? `T3: ${name} (${id})` : `T3: ${name || id}`),
+      t3OriginFmt: (name, id) => {
+        const cleanName = String(name || "").trim();
+        const cleanId = String(id || "").trim();
+        if (!cleanName) return cleanId ? `T3: ${cleanId}` : "";
+        if (!cleanId || cleanName === cleanId || cleanName.includes(`(${cleanId})`)) {
+          return `T3: ${cleanName}`;
+        }
+        return `T3: ${cleanName} (${cleanId})`;
+      },
       filterLabel: "显示条目",
       filterGemini: "Gemini",
       filterClaude: "Claude",
