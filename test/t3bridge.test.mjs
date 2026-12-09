@@ -270,8 +270,56 @@ test("buildT3QuotaResponse falls back to t3DisplayName when alias is unset", () 
     { ...sampleSnapshot[0], t3DisplayName: "Antigrivity 1" },
     { ...sampleSnapshot[1], t3DisplayName: "Antigrivity 2" },
   ];
-  const res = buildT3QuotaResponse(withDisplayName, { aliases: {} });
+  const res = buildT3QuotaResponse(withDisplayName, { aliases: {}, sidebarMode: "all-mark-active" });
   assert.equal(res.accounts[0].label, "Antigrivity 1");
   assert.equal(res.accounts[0].windows[0].label, "● Antigrivity 1 · Gemini 5h");
   assert.equal(res.accounts[1].label, "Antigrivity 2");
+});
+
+test("buildT3QuotaResponse defaults to clean per-instance, honors custom groupLabels, and cross-forwards Codex/Claude", () => {
+  const cleanRes = buildT3QuotaResponse(sampleSnapshot, {
+    hidden: ["default"],
+    groupLabels: { gemini: "Gemini 4", claude: "Claude 5.5", codex: "GPT Codex" },
+  });
+  // Clean default is per-instance: each AGY instance only gets its own windows
+  assert.equal(cleanRes.accounts.length, 2);
+  assert.equal(cleanRes.accounts[0].providerInstanceId, "antigravity");
+  assert.equal(cleanRes.accounts[0].windows[0].label, "Gemini 4 5h");
+  assert.equal(cleanRes.accounts[0].windows[1].label, "Claude 5.5 5h");
+
+  // With extraProviders + forwardToOtherChats enabled, Codex is forwarded into Antigravity & Claude chats
+  const extraAccounts = [
+    {
+      id: "magpie:codex:alice",
+      provider: "codex",
+      source: "magpie",
+      label: "alice · plus",
+      windows: [
+        { window: "5h", name: "5 hours", remainingFraction: 0.9, usedPercent: 10, resetTime: "2026-12-09T12:00:00Z" },
+      ],
+    },
+  ];
+  const fwdRes = buildT3QuotaResponse(sampleSnapshot, {
+    hidden: ["default"],
+    groupLabels: { gemini: "Gemini 4", claude: "Claude 5.5", codex: "GPT Codex" },
+    extraProviders: {
+      enabled: true,
+      codexSource: "magpie",
+      enabledProviders: ["codex"],
+      forwardToOtherChats: true,
+    },
+    extraAccounts,
+    t3Instances: [
+      { id: "antigravity", provider: "antigravity", displayName: "Antigravity 1" },
+      { id: "magpie", provider: "claudeAgent", displayName: "Magpie · Claude" },
+    ],
+  });
+
+  const agyAcct = fwdRes.accounts.find((a) => a.providerInstanceId === "antigravity");
+  assert.ok(agyAcct);
+  assert.ok(agyAcct.windows.some((w) => w.label === "GPT Codex 5h" && w.usedPercent === 10));
+
+  const claudeChatAcct = fwdRes.accounts.find((a) => a.providerInstanceId === "magpie");
+  assert.ok(claudeChatAcct);
+  assert.equal(claudeChatAcct.windows[0].label, "GPT Codex 5h");
 });

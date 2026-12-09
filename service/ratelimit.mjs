@@ -8,6 +8,8 @@ import {
   ALLOWED_T3_SIDEBAR_MODES,
   ALLOWED_T3_SORT_MODES,
   generateManagementKey,
+  normalizeExtraProviders,
+  normalizeGroupLabels,
   normalizeInstanceFilter,
 } from "./t3bridge.mjs";
 
@@ -147,6 +149,8 @@ export class QuotaStore {
     this.order = loaded.order;
     this.hidden = loaded.hidden;
     this.aliases = loaded.aliases;
+    this.groupLabels = loaded.groupLabels;
+    this.extraProviders = loaded.extraProviders;
     this.t3 = loaded.t3;
     if (loaded.needsSave) {
       this.#saveCache();
@@ -176,12 +180,14 @@ export class QuotaStore {
             }
           }
         }
+        const groupLabels = normalizeGroupLabels(parsed.groupLabels);
+        const extraProviders = normalizeExtraProviders(parsed.extraProviders);
         const rawT3 = parsed.t3 && typeof parsed.t3 === "object" ? parsed.t3 : {};
         const hasKey = typeof rawT3.managementKey === "string" && rawT3.managementKey.trim().length >= 16;
         const managementKey = hasKey ? rawT3.managementKey.trim() : generateManagementKey();
         const sidebarMode = ALLOWED_T3_SIDEBAR_MODES.has(rawT3.sidebarMode)
           ? rawT3.sidebarMode
-          : "all-mark-active";
+          : "per-instance";
         const sortBy = ALLOWED_T3_SORT_MODES.has(rawT3.sortBy) ? rawT3.sortBy : "by-window";
         const instanceFilters = {};
         if (rawT3.instanceFilters && typeof rawT3.instanceFilters === "object") {
@@ -198,6 +204,8 @@ export class QuotaStore {
           order,
           hidden,
           aliases,
+          groupLabels,
+          extraProviders,
           t3: { managementKey, sidebarMode, sortBy, instanceFilters },
           needsSave: !hasKey,
         };
@@ -212,9 +220,11 @@ export class QuotaStore {
       order: [],
       hidden: [],
       aliases: {},
+      groupLabels: {},
+      extraProviders: normalizeExtraProviders(null),
       t3: {
         managementKey: generateManagementKey(),
-        sidebarMode: "all-mark-active",
+        sidebarMode: "per-instance",
         sortBy: "by-window",
         instanceFilters: {},
       },
@@ -237,6 +247,8 @@ export class QuotaStore {
             order: this.order,
             hidden: this.hidden,
             aliases: this.aliases,
+            groupLabels: this.groupLabels,
+            extraProviders: this.extraProviders,
             t3: this.t3,
             records: this.records,
           },
@@ -326,6 +338,32 @@ export class QuotaStore {
         this.t3.instanceFilters = nextFilters;
       }
     }
+    if (patch.groupLabels !== undefined) {
+      if (!patch.groupLabels || typeof patch.groupLabels !== "object" || Array.isArray(patch.groupLabels)) {
+        throw new Error("groupLabels must be an object");
+      }
+      const nextLabels = { ...this.groupLabels };
+      for (const [k, v] of Object.entries(patch.groupLabels)) {
+        const key = String(k || "").trim().toLowerCase();
+        if (!key) continue;
+        const val = typeof v === "string" ? v.trim().slice(0, 32) : "";
+        if (val) {
+          nextLabels[key] = val;
+        } else {
+          delete nextLabels[key];
+        }
+      }
+      this.groupLabels = nextLabels;
+    }
+    if (patch.extraProviders !== undefined) {
+      if (!patch.extraProviders || typeof patch.extraProviders !== "object" || Array.isArray(patch.extraProviders)) {
+        throw new Error("extraProviders must be an object");
+      }
+      this.extraProviders = normalizeExtraProviders({
+        ...this.extraProviders,
+        ...patch.extraProviders,
+      });
+    }
     this.#saveCache();
     return this.getPublicSettings();
   }
@@ -337,6 +375,8 @@ export class QuotaStore {
       order: this.order,
       hidden: this.hidden,
       aliases: this.aliases,
+      groupLabels: this.groupLabels,
+      extraProviders: this.extraProviders,
       t3: {
         sidebarMode: this.t3.sidebarMode,
         sortBy: this.t3.sortBy,

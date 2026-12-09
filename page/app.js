@@ -10,8 +10,18 @@
     viewMode: "cards",
     hidden: [],
     aliases: {},
+    groupLabels: {},
+    extraProviders: {
+      enabled: false,
+      codexSource: "magpie",
+      enabledProviders: [],
+      forwardToOtherChats: false,
+      forwardTargets: [],
+    },
+    extraAccounts: [],
+    settingsOpen: false,
     t3: {
-      sidebarMode: "all-mark-active",
+      sidebarMode: "per-instance",
       sortBy: "by-window",
       instanceFilters: {},
     },
@@ -676,7 +686,13 @@
 
           const gTitle = document.createElement("h3");
           gTitle.className = "group-title";
-          gTitle.textContent = group.name;
+          const customGroupName =
+            gKey === "gemini"
+              ? state.groupLabels.gemini
+              : gKey === "claude"
+                ? state.groupLabels.claude
+                : "";
+          gTitle.textContent = customGroupName || group.name;
           gHead.append(gTitle);
 
           const modelHint = V.stripGroupModelHint(group.description);
@@ -804,7 +820,347 @@
       hiddenBar.replaceChildren();
     }
 
+    renderSettingsPanel();
+    renderExtraSection();
     renderT3Panel();
+  }
+
+  let groupLabelTimer = null;
+  function saveGroupLabel(key, value) {
+    const clean = String(value || "").trim().slice(0, 32);
+    if (clean) {
+      state.groupLabels[key] = clean;
+    } else {
+      delete state.groupLabels[key];
+    }
+    clearTimeout(groupLabelTimer);
+    groupLabelTimer = setTimeout(async () => {
+      try {
+        await apiFetch("settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ groupLabels: { [key]: clean } }),
+        });
+        render();
+      } catch {
+        // best-effort persistence
+      }
+    }, 300);
+  }
+
+  async function saveExtraProviders(patch) {
+    state.extraProviders = {
+      ...state.extraProviders,
+      ...patch,
+    };
+    renderSettingsPanel();
+    renderExtraSection();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ extraProviders: state.extraProviders }),
+      });
+      await loadCached(0, { discoverExtra: state.settingsOpen || state.extraProviders.enabled });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  function renderSettingsPanel() {
+    const panel = $("settingsPanel");
+    const toggleBtn = $("settingsToggle");
+    if (!panel) return;
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("active", state.settingsOpen);
+      toggleBtn.setAttribute("aria-expanded", String(state.settingsOpen));
+    }
+    if (!state.settingsOpen) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    const t = V.text(state.lang);
+    const ep = state.extraProviders;
+
+    // Section 1: Unified global display names
+    const namesBlock = document.createElement("div");
+    namesBlock.className = "settings-block";
+    const namesHead = document.createElement("div");
+    namesHead.className = "settings-head";
+    const namesTitle = document.createElement("span");
+    namesTitle.className = "settings-title";
+    namesTitle.textContent = t.settingsNamesTitle;
+    const namesHint = document.createElement("span");
+    namesHint.className = "settings-hint";
+    namesHint.textContent = t.settingsNamesHint;
+    namesHead.append(namesTitle, namesHint);
+
+    const namesGrid = document.createElement("div");
+    namesGrid.className = "settings-names-grid";
+    const nameFields = [
+      { key: "gemini", label: t.labelGemini, placeholder: "Gemini" },
+      { key: "claude", label: t.labelClaude, placeholder: "Claude" },
+      { key: "codex", label: t.labelCodex, placeholder: "Codex" },
+    ];
+    for (const f of nameFields) {
+      const wrap = document.createElement("label");
+      wrap.className = "settings-field";
+      const lbl = document.createElement("span");
+      lbl.className = "settings-field-lbl";
+      lbl.textContent = f.label;
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "editor-input";
+      inp.maxLength = 32;
+      inp.placeholder = f.placeholder;
+      inp.value = state.groupLabels[f.key] || "";
+      inp.addEventListener("input", () => saveGroupLabel(f.key, inp.value));
+      wrap.append(lbl, inp);
+      namesGrid.append(wrap);
+    }
+    namesBlock.append(namesHead, namesGrid);
+
+    // Section 2: Extra AI providers (Codex, Claude, Grok, Kiro, etc.) & cross-chat forwarding
+    const extraBlock = document.createElement("div");
+    extraBlock.className = "settings-block";
+    const extraHead = document.createElement("div");
+    extraHead.className = "settings-head";
+    const extraTitle = document.createElement("span");
+    extraTitle.className = "settings-title";
+    extraTitle.textContent = t.settingsExtraTitle;
+
+    const enableWrap = document.createElement("label");
+    enableWrap.className = "settings-toggle";
+    const enableChk = document.createElement("input");
+    enableChk.type = "checkbox";
+    enableChk.checked = Boolean(ep.enabled);
+    enableChk.addEventListener("change", () => {
+      const nextEnabled = enableChk.checked;
+      let nextProvs = ep.enabledProviders;
+      if (nextEnabled && nextProvs.length === 0 && state.extraAccounts.length > 0) {
+        nextProvs = [...new Set(state.extraAccounts.map((a) => a.provider))];
+      }
+      saveExtraProviders({ enabled: nextEnabled, enabledProviders: nextProvs });
+    });
+    const enableTxt = document.createElement("span");
+    enableTxt.textContent = t.settingsExtraEnable;
+    enableWrap.append(enableChk, enableTxt);
+    extraHead.append(extraTitle, enableWrap);
+    extraBlock.append(extraHead);
+
+    if (ep.enabled) {
+      const controls = document.createElement("div");
+      controls.className = "settings-extra-controls";
+
+      // Codex source selector
+      const srcRow = document.createElement("div");
+      srcRow.className = "settings-inline-row";
+      const srcLbl = document.createElement("span");
+      srcLbl.className = "settings-field-lbl";
+      srcLbl.textContent = t.codexSourceLabel;
+      const srcSeg = document.createElement("div");
+      srcSeg.className = "seg";
+      for (const opt of [
+        { val: "magpie", label: t.codexSourceMagpie },
+        { val: "local", label: t.codexSourceLocal },
+        { val: "both", label: t.codexSourceBoth },
+      ]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = opt.label;
+        b.setAttribute("aria-selected", String((ep.codexSource || "magpie") === opt.val));
+        b.addEventListener("click", () => saveExtraProviders({ codexSource: opt.val }));
+        srcSeg.append(b);
+      }
+      srcRow.append(srcLbl, srcSeg);
+      controls.append(srcRow);
+
+      // Provider chips
+      const provCounts = new Map();
+      for (const a of state.extraAccounts) {
+        provCounts.set(a.provider, (provCounts.get(a.provider) || 0) + 1);
+      }
+      const allProvs = [...new Set([...provCounts.keys(), ...(ep.enabledProviders || [])])];
+      const provRow = document.createElement("div");
+      provRow.className = "settings-inline-row";
+      const provLbl = document.createElement("span");
+      provLbl.className = "settings-field-lbl";
+      provLbl.textContent = t.extraProvidersLabel;
+      if (allProvs.length > 0) {
+        const chips = document.createElement("div");
+        chips.className = "filter-chips";
+        const activeSet = new Set(ep.enabledProviders || []);
+        for (const p of allProvs) {
+          const isOn = activeSet.size === 0 || activeSet.has(p);
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "filter-chip";
+          chip.setAttribute("aria-pressed", String(isOn));
+          const cnt = provCounts.get(p) || 0;
+          const display = state.groupLabels[p] || p.charAt(0).toUpperCase() + p.slice(1);
+          chip.textContent = cnt > 0 ? `${display} (${cnt})` : display;
+          chip.addEventListener("click", () => {
+            const next = new Set(activeSet.size === 0 ? allProvs : activeSet);
+            if (next.has(p)) {
+              next.delete(p);
+            } else {
+              next.add(p);
+            }
+            saveExtraProviders({ enabledProviders: [...next] });
+          });
+          chips.append(chip);
+        }
+        provRow.append(provLbl, chips);
+      } else {
+        const emptyHint = document.createElement("span");
+        emptyHint.className = "settings-hint";
+        emptyHint.textContent = t.extraNoneDetected;
+        provRow.append(provLbl, emptyHint);
+      }
+      controls.append(provRow);
+
+      // Cross-chat forwarding toggle
+      const fwdWrap = document.createElement("label");
+      fwdWrap.className = "settings-toggle";
+      const fwdChk = document.createElement("input");
+      fwdChk.type = "checkbox";
+      fwdChk.checked = Boolean(ep.forwardToOtherChats);
+      fwdChk.addEventListener("change", () => {
+        saveExtraProviders({ forwardToOtherChats: fwdChk.checked });
+      });
+      const fwdTxt = document.createElement("span");
+      fwdTxt.textContent = t.forwardOtherChats;
+      fwdWrap.append(fwdChk, fwdTxt);
+      controls.append(fwdWrap);
+
+      extraBlock.append(controls);
+    }
+
+    panel.replaceChildren(namesBlock, extraBlock);
+  }
+
+  function renderExtraSection() {
+    const sec = $("extraSection");
+    if (!sec) return;
+    const ep = state.extraProviders;
+    if (!ep.enabled) {
+      sec.hidden = true;
+      sec.replaceChildren();
+      return;
+    }
+    const enabledSet = new Set(ep.enabledProviders || []);
+    const active = state.extraAccounts.filter(
+      (a) => a && (enabledSet.size === 0 || enabledSet.has(a.provider)),
+    );
+    if (active.length === 0) {
+      sec.hidden = true;
+      sec.replaceChildren();
+      return;
+    }
+
+    sec.hidden = false;
+    const t = V.text(state.lang);
+    const nowMs = Date.now();
+
+    const head = document.createElement("div");
+    head.className = "extra-head";
+    const h = document.createElement("h3");
+    h.className = "extra-title";
+    h.textContent = t.extraSectionTitle;
+    head.append(h);
+
+    const grid = document.createElement("div");
+    grid.className = state.viewMode === "list" ? "instances list" : "instances";
+
+    for (const acct of active) {
+      const card = document.createElement("article");
+      card.className = "card";
+
+      const cHead = document.createElement("div");
+      cHead.className = "card-head";
+      const left = document.createElement("div");
+      left.className = "card-head-main";
+      const titleRow = document.createElement("div");
+      titleRow.className = "card-title-row";
+      const title = document.createElement("h2");
+      title.className = "card-title";
+      const provDisplay =
+        state.groupLabels[acct.provider] ||
+        acct.provider.charAt(0).toUpperCase() + acct.provider.slice(1);
+      title.textContent = `${provDisplay} · ${acct.label}`;
+      title.title = title.textContent;
+      const srcBadge = document.createElement("span");
+      srcBadge.className = "badge";
+      srcBadge.textContent = acct.source === "local" ? t.sourceLocal : t.sourceMagpie;
+      titleRow.append(title, srcBadge);
+      left.append(titleRow);
+      cHead.append(left);
+      card.append(cHead);
+
+      const groupEl = document.createElement("div");
+      groupEl.className = "group";
+      const bucketsEl = document.createElement("div");
+      bucketsEl.className = "buckets";
+
+      for (const w of acct.windows || []) {
+        const bEl = document.createElement("div");
+        bEl.className = "bucket";
+        const row = document.createElement("div");
+        row.className = "bucket-row";
+
+        const labelWrap = document.createElement("span");
+        labelWrap.className = "bucket-label";
+        const tag = document.createElement("span");
+        tag.className = "win-tag";
+        tag.textContent = w.window === "5h" ? "5h" : w.window === "weekly" ? "7d" : w.window || "Q";
+        const lbl = document.createElement("span");
+        lbl.textContent =
+          w.window === "5h"
+            ? t.window5h
+            : w.window === "weekly"
+              ? t.windowWeekly
+              : w.name || w.window;
+        labelWrap.append(tag, lbl);
+
+        const values = document.createElement("span");
+        values.className = "bucket-values";
+        const tone = V.toneForFraction(w.remainingFraction, false);
+        const pctEl = document.createElement("span");
+        pctEl.className = `pct ${tone}`;
+        pctEl.textContent = V.formatPercent(w.remainingFraction);
+        values.append(pctEl);
+
+        if (V.isValidResetTime(w.resetTime)) {
+          const cd = V.formatCountdown(w.resetTime, nowMs);
+          const resetEl = document.createElement("span");
+          resetEl.className = "reset";
+          resetEl.dataset.resetTime = w.resetTime;
+          resetEl.textContent = cd === "0m" ? t.resetDue : t.resetsIn(cd);
+          resetEl.title = w.resetTime;
+          values.append(resetEl);
+        }
+
+        row.append(labelWrap, values);
+
+        const bar = document.createElement("div");
+        bar.className = "bar" + (tone === "low" ? " low" : "");
+        const fill = document.createElement("i");
+        fill.className = tone;
+        const widthPct = Math.max(0, Math.min(100, Math.round((Number(w.remainingFraction) || 0) * 100)));
+        fill.style.width = `${widthPct}%`;
+        bar.append(fill);
+
+        bEl.append(row, bar);
+        bucketsEl.append(bEl);
+      }
+
+      groupEl.append(bucketsEl);
+      card.append(groupEl);
+      grid.append(card);
+    }
+
+    sec.replaceChildren(head, grid);
   }
 
   function renderT3Panel() {
@@ -940,9 +1296,10 @@
     panel.replaceChildren(head, hint, manual);
   }
 
-  async function loadCached(retries = 0) {
+  async function loadCached(retries = 0, opts = {}) {
     try {
-      const res = await apiFetch("usage");
+      const qs = opts.discoverExtra ? "?discoverExtra=1" : "";
+      const res = await apiFetch(`usage${qs}`);
       state.instances = res.instances || [];
       if (VALID_AUTO_MINUTES.has(Number(res.autoRefreshMinutes))) {
         state.autoRefreshMinutes = Number(res.autoRefreshMinutes);
@@ -956,6 +1313,25 @@
       }
       if (res.aliases && typeof res.aliases === "object") {
         state.aliases = { ...res.aliases };
+      }
+      if (res.groupLabels && typeof res.groupLabels === "object") {
+        state.groupLabels = { ...res.groupLabels };
+      }
+      if (res.extraProviders && typeof res.extraProviders === "object") {
+        state.extraProviders = {
+          enabled: Boolean(res.extraProviders.enabled),
+          codexSource: res.extraProviders.codexSource || "magpie",
+          enabledProviders: Array.isArray(res.extraProviders.enabledProviders)
+            ? [...res.extraProviders.enabledProviders]
+            : [],
+          forwardToOtherChats: Boolean(res.extraProviders.forwardToOtherChats),
+          forwardTargets: Array.isArray(res.extraProviders.forwardTargets)
+            ? [...res.extraProviders.forwardTargets]
+            : [],
+        };
+      }
+      if (Array.isArray(res.extraAccounts)) {
+        state.extraAccounts = res.extraAccounts;
       }
       if (res.t3 && typeof res.t3 === "object") {
         if (res.t3.sidebarMode) state.t3.sidebarMode = res.t3.sidebarMode;
@@ -996,6 +1372,9 @@
         body: JSON.stringify({ instanceId }),
       });
       state.instances = res.instances || state.instances;
+      if (Array.isArray(res.extraAccounts)) {
+        state.extraAccounts = res.extraAccounts;
+      }
       state.error = null;
     } catch (err) {
       state.error = err.message;
@@ -1019,6 +1398,9 @@
         body: JSON.stringify({ instanceId: "all" }),
       });
       state.instances = res.instances || state.instances;
+      if (Array.isArray(res.extraAccounts)) {
+        state.extraAccounts = res.extraAccounts;
+      }
       state.error = null;
     } catch (err) {
       state.error = err.message;
@@ -1075,6 +1457,13 @@
   async function init() {
     applyBootTheme();
 
+    $("settingsToggle")?.addEventListener("click", async () => {
+      state.settingsOpen = !state.settingsOpen;
+      renderSettingsPanel();
+      if (state.settingsOpen && state.extraAccounts.length === 0) {
+        await loadCached(0, { discoverExtra: true });
+      }
+    });
     $("refreshAll").addEventListener("click", refreshAll);
     $("retryBtn").addEventListener("click", async () => {
       const ok = await loadCached(0);

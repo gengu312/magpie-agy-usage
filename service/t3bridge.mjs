@@ -2,11 +2,66 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ALLOWED_CODEX_SOURCES, defaultProviderDisplayName } from "./providers.mjs";
 
 export const T3_SOURCE_KEY = "magpie-agy-usage";
 export const T3_QUOTAS_PATH = "/v1/t3/quotas";
 export const ALLOWED_T3_SIDEBAR_MODES = new Set(["all-mark-active", "others-only", "per-instance"]);
 export const ALLOWED_T3_SORT_MODES = new Set(["by-window", "by-model"]);
+
+export function normalizeGroupLabels(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim().toLowerCase();
+    const val = typeof v === "string" ? v.trim().slice(0, 32) : "";
+    if (key && val) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function normalizeExtraProviders(raw) {
+  const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const enabled = obj.enabled === true;
+  const codexSource = ALLOWED_CODEX_SOURCES.has(obj.codexSource) ? obj.codexSource : "magpie";
+  const enabledProviders = Array.isArray(obj.enabledProviders)
+    ? [...new Set(obj.enabledProviders.map((p) => String(p || "").trim().toLowerCase()).filter(Boolean))]
+    : [];
+  const forwardToOtherChats = obj.forwardToOtherChats === true;
+  const forwardTargets = Array.isArray(obj.forwardTargets)
+    ? [...new Set(obj.forwardTargets.map((id) => String(id || "").trim()).filter(Boolean))]
+    : [];
+  return {
+    enabled,
+    codexSource,
+    enabledProviders,
+    forwardToOtherChats,
+    forwardTargets,
+  };
+}
+
+export function readEnabledT3Instances(settingsPath) {
+  if (!settingsPath) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    const map = raw?.providerInstances;
+    if (!map || typeof map !== "object") return [];
+    const out = [];
+    for (const [id, cfg] of Object.entries(map)) {
+      if (!cfg || typeof cfg !== "object" || cfg.enabled === false) continue;
+      out.push({
+        id,
+        provider: String(cfg.provider || "").trim().toLowerCase(),
+        displayName: String(cfg.displayName || id).trim() || id,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 export function resolveT3SettingsPath(options = {}) {
   if (options.t3SettingsPath) return options.t3SettingsPath;
@@ -62,10 +117,14 @@ export function normalizeInstanceFilter(raw) {
   };
 }
 
-function classifyGroup(group) {
+function classifyGroup(group, groupLabels = {}) {
   const name = String(group?.name || "").toLowerCase();
-  if (name.includes("gemini")) return { key: "gemini", shortName: "Gemini" };
-  if (name.includes("claude") || name.includes("gpt")) return { key: "claude", shortName: "Claude" };
+  if (name.includes("gemini")) {
+    return { key: "gemini", shortName: groupLabels.gemini || "Gemini" };
+  }
+  if (name.includes("claude") || name.includes("gpt")) {
+    return { key: "claude", shortName: groupLabels.claude || "Claude" };
+  }
   return { key: "other", shortName: String(group?.name || "Model").trim() || "Model" };
 }
 
@@ -92,13 +151,16 @@ function resolveDisplayName(inst, aliases = {}) {
   return inst.label || inst.id;
 }
 
-function buildWindowsForInstance(inst, { filter, prefix = "", idPrefix = "", sortBy = "by-window" }) {
+function buildWindowsForInstance(
+  inst,
+  { filter, prefix = "", idPrefix = "", sortBy = "by-window", groupLabels = {} },
+) {
   const groups = Array.isArray(inst?.data?.groups) ? inst.data.groups : [];
   const f = normalizeInstanceFilter(filter);
   const windows = [];
 
   for (const group of groups) {
-    const info = classifyGroup(group);
+    const info = classifyGroup(group, groupLabels);
     if (info.key === "gemini" && !f.gemini) continue;
     if (info.key === "claude" && !f.claude) continue;
 
@@ -141,28 +203,83 @@ function buildWindowsForInstance(inst, { filter, prefix = "", idPrefix = "", sor
   return windows;
 }
 
+function buildWindowsForExtraAccount(
+  acct,
+  { groupLabels = {}, includeAccountName = false, idPrefix = "", sortBy = "by-window" },
+) {
+  const rawWindows = Array.isArray(acct?.windows) ? acct.windows : [];
+  const provKey = String(acct?.provider || "").toLowerCase();
+  const provLabel = groupLabels[provKey] || defaultProviderDisplayName(provKey);
+  const windows = [];
+
+  for (let i = 0; i < rawWindows.length; i += 1) {
+    const w = rawWindows[i];
+    if (!w || typeof w !== "object") continue;
+    const is5h = w.window === "5h";
+    const is7d = w.window === "weekly";
+    const winShort = is5h ? "5h" : is7d ? "7d" : String(w.name || w.window || "").trim();
+    const kind = is5h ? "session" : is7d ? "weekly" : "other";
+    const baseName = includeAccountName && acct.label ? `${provLabel} (${acct.label})` : provLabel;
+    const label = `${baseName} ${winShort}`.trim();
+    const usedPercent =
+      Number.isFinite(Number(w.usedPercent))
+        ? Math.round(Math.max(0, Math.min(100, Number(w.usedPercent))) * 10) / 10
+        : clampUsedPercent(w.remainingFraction, Boolean(w.disabled));
+    const resetsAt = !w.disabled && isValidResetTime(w.resetTime) ? w.resetTime : null;
+
+    windows.push({
+      id: `${idPrefix}${acct.id}:${w.window || i}`.replace(/[^a-zA-Z0-9._:-]/g, "_"),
+      kind,
+      label,
+      usedPercent,
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+
+  if (sortBy === "by-window" && windows.length > 1) {
+    const rank = { session: 0, weekly: 1, other: 2 };
+    windows.sort((a, b) => (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9));
+  }
+
+  return windows;
+}
+
+function matchesT3InstanceProvider(t3Inst, extraProvider) {
+  const id = String(t3Inst?.id || "").toLowerCase();
+  const prov = String(t3Inst?.provider || "").toLowerCase();
+  const name = String(t3Inst?.displayName || "").toLowerCase();
+  const p = String(extraProvider || "").toLowerCase();
+  if (!p) return false;
+  if (p === "codex") return id.includes("codex") || prov.includes("codex") || name.includes("codex");
+  if (p === "claude") {
+    return (
+      id.includes("claude") ||
+      prov.includes("claude") ||
+      name.includes("claude") ||
+      (id === "magpie" && !name.includes("codex"))
+    );
+  }
+  return id.includes(p) || prov.includes(p) || name.includes(p);
+}
+
 /**
  * Builds T3 Code's official `HttpQuotaResponse` (version: 1) payload from cached
- * `agy usage --json` snapshots.
- *
- * Modes:
- * - `all-mark-active`: For each discovered T3 Antigravity `providerInstanceId`,
- *   emits one bound account whose windows include ALL visible instances in the
- *   user's chosen order (no reordering), marking the currently active instance
- *   in-place with `●` and others with `○`.
- * - `per-instance`: Emits one account per visible instance, bound to its own
- *   `providerInstanceId` (if it is a T3 instance).
+ * `agy usage --json` snapshots (plus optional extra AI providers & cross-chat forwarding).
  */
 export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
   const hiddenSet = new Set(Array.isArray(options.hidden) ? options.hidden : []);
   const aliases = options.aliases && typeof options.aliases === "object" ? options.aliases : {};
+  const groupLabels = normalizeGroupLabels(options.groupLabels);
   const filters = options.instanceFilters && typeof options.instanceFilters === "object"
     ? options.instanceFilters
     : {};
   const sidebarMode = ALLOWED_T3_SIDEBAR_MODES.has(options.sidebarMode)
     ? options.sidebarMode
-    : "all-mark-active";
+    : "per-instance";
   const sortBy = ALLOWED_T3_SORT_MODES.has(options.sortBy) ? options.sortBy : "by-window";
+  const extraProviders = normalizeExtraProviders(options.extraProviders);
+  const extraAccountsAll = Array.isArray(options.extraAccounts) ? options.extraAccounts : [];
+  const t3Instances = Array.isArray(options.t3Instances) ? options.t3Instances : [];
 
   const visible = (Array.isArray(instancesSnapshot) ? instancesSnapshot : []).filter(
     (inst) => inst && !hiddenSet.has(inst.id),
@@ -187,6 +304,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
   }
 
   const accounts = [];
+  const accountByT3Id = new Map();
 
   if ((sidebarMode === "all-mark-active" || sidebarMode === "others-only") && t3Targets.length > 0) {
     for (const { t3Id, ownerInst } of t3Targets) {
@@ -207,41 +325,138 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           prefix,
           idPrefix: `${t3Id}:${inst.id}:`,
           sortBy,
+          groupLabels,
         });
         windows.push(...instWindows);
       }
 
       if (windows.length === 0) continue;
 
-      accounts.push({
+      const acct = {
         id: `agy:${t3Id}`,
         label: activeName,
         providerInstanceId: t3Id,
         windows,
-      });
+      };
+      accounts.push(acct);
+      accountByT3Id.set(t3Id, acct);
     }
+  } else {
+    // `per-instance` mode (default clean mode: only current conversation's own quota)
+    for (const inst of visible) {
+      const name = resolveDisplayName(inst, aliases);
+      const windows = buildWindowsForInstance(inst, {
+        filter: filters[inst.id],
+        prefix: "",
+        idPrefix: `${inst.id}:`,
+        sortBy,
+        groupLabels,
+      });
+      if (windows.length === 0) continue;
 
-    return { version: 1, accounts };
+      const boundT3Id = inst.source === "t3" && inst.instanceId ? inst.instanceId : null;
+      const acct = {
+        id: `agy:${inst.id}`,
+        label: name,
+        ...(boundT3Id ? { providerInstanceId: boundT3Id } : {}),
+        windows,
+      };
+      accounts.push(acct);
+      if (boundT3Id) {
+        accountByT3Id.set(boundT3Id, acct);
+      }
+    }
   }
 
-  // `per-instance` mode (or fallback when no T3 instances are configured)
-  for (const inst of visible) {
-    const name = resolveDisplayName(inst, aliases);
-    const windows = buildWindowsForInstance(inst, {
-      filter: filters[inst.id],
-      prefix: "",
-      idPrefix: `${inst.id}:`,
-      sortBy,
-    });
-    if (windows.length === 0) continue;
+  // Optional extra providers (Codex, Claude, Grok, Kiro, etc.) & cross-chat forwarding
+  if (extraProviders.enabled && extraAccountsAll.length > 0) {
+    const enabledSet = new Set(extraProviders.enabledProviders);
+    const activeExtras = extraAccountsAll.filter(
+      (a) => a && !hiddenSet.has(a.id) && (enabledSet.size === 0 || enabledSet.has(a.provider)),
+    );
 
-    const boundT3Id = inst.source === "t3" && inst.instanceId ? inst.instanceId : null;
-    accounts.push({
-      id: `agy:${inst.id}`,
-      label: name,
-      ...(boundT3Id ? { providerInstanceId: boundT3Id } : {}),
-      windows,
-    });
+    if (activeExtras.length > 0) {
+      const countByProvider = new Map();
+      for (const a of activeExtras) {
+        countByProvider.set(a.provider, (countByProvider.get(a.provider) || 0) + 1);
+      }
+
+      const targetPool = t3Instances.length > 0
+        ? t3Instances
+        : t3Targets.map(({ t3Id, ownerInst }) => ({
+            id: t3Id,
+            provider: "antigravity",
+            displayName: resolveDisplayName(ownerInst, aliases),
+          }));
+
+      const forwardTargetSet = new Set(extraProviders.forwardTargets);
+
+      // Attach extra provider windows to matching T3 instances and (if enabled) cross-forward to other chats
+      const attachedExtraIdsByT3Id = new Map();
+      const attachExtraToT3 = (t3Inst, acct) => {
+        const t3Id = t3Inst.id;
+        if (!attachedExtraIdsByT3Id.has(t3Id)) {
+          attachedExtraIdsByT3Id.set(t3Id, new Set());
+        }
+        const seen = attachedExtraIdsByT3Id.get(t3Id);
+        if (seen.has(acct.id)) return;
+        seen.add(acct.id);
+
+        const includeAccountName = (countByProvider.get(acct.provider) || 0) > 1;
+        const extraWins = buildWindowsForExtraAccount(acct, {
+          groupLabels,
+          includeAccountName,
+          idPrefix: `${t3Id}:`,
+          sortBy,
+        });
+        if (extraWins.length === 0) return;
+
+        let targetAcct = accountByT3Id.get(t3Id);
+        if (!targetAcct) {
+          targetAcct = {
+            id: `ext:${t3Id}`,
+            label: t3Inst.displayName || t3Id,
+            providerInstanceId: t3Id,
+            windows: [],
+          };
+          accounts.push(targetAcct);
+          accountByT3Id.set(t3Id, targetAcct);
+        }
+        targetAcct.windows.push(...extraWins);
+      };
+
+      for (const t3Inst of targetPool) {
+        for (const extra of activeExtras) {
+          const isMatch = matchesT3InstanceProvider(t3Inst, extra.provider);
+          const shouldForward =
+            extraProviders.forwardToOtherChats &&
+            (forwardTargetSet.size === 0 || forwardTargetSet.has(t3Inst.id));
+          if (isMatch || shouldForward) {
+            attachExtraToT3(t3Inst, extra);
+          }
+        }
+      }
+
+      // If no T3 instance matched at all (e.g. standalone), still emit unbound extra accounts
+      if (targetPool.length === 0) {
+        for (const extra of activeExtras) {
+          const includeAccountName = (countByProvider.get(extra.provider) || 0) > 1;
+          const extraWins = buildWindowsForExtraAccount(extra, {
+            groupLabels,
+            includeAccountName,
+            idPrefix: "ext:",
+            sortBy,
+          });
+          if (extraWins.length > 0) {
+            accounts.push({
+              id: `ext:${extra.id}`,
+              label: extra.label || defaultProviderDisplayName(extra.provider),
+              windows: extraWins,
+            });
+          }
+        }
+      }
+    }
   }
 
   return { version: 1, accounts };

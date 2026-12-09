@@ -4,12 +4,15 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverInstances, resolveAgyBinary } from "./discovery.mjs";
+import { loadExtraProviderAccounts } from "./providers.mjs";
 import { DEFAULT_COOLDOWN_MS, QuotaStore } from "./ratelimit.mjs";
 import {
   buildT3QuotaResponse,
   isAllowedLoopbackHost,
   isAuthorizedBearer,
+  readEnabledT3Instances,
   readT3WireStatus,
+  resolveT3SettingsPath,
   T3_QUOTAS_PATH,
   timingSafeEqualString,
   unwireT3CodeSource,
@@ -159,6 +162,28 @@ export function createApp(options = {}) {
       return Number(options.port || DEFAULT_PORT);
     });
   const t3SettingsPath = options.t3SettingsPath;
+  const resolvedT3Path = resolveT3SettingsPath({ t3SettingsPath });
+  const loadExtra = options.loadExtraProviders || loadExtraProviderAccounts;
+  let extraCache = { at: 0, key: "", accounts: [] };
+  const EXTRA_CACHE_TTL_MS = 3_000;
+
+  async function getExtraAccounts({ forceLive = false, allowWhenDisabled = false } = {}) {
+    if (!store.extraProviders.enabled && !allowWhenDisabled) return [];
+    const codexSource = store.extraProviders.codexSource || "magpie";
+    const key = `${codexSource}|${forceLive ? "live" : "kept"}`;
+    const nowMs = Date.now();
+    if (!forceLive && extraCache.key === key && nowMs - extraCache.at < EXTRA_CACHE_TTL_MS) {
+      return extraCache.accounts;
+    }
+    const accounts = await loadExtra({
+      codexSource,
+      forceLive,
+      magpieUrl: options.magpieUrl,
+    });
+    extraCache = { at: Date.now(), key: `${codexSource}|kept`, accounts: Array.isArray(accounts) ? accounts : [] };
+    return extraCache.accounts;
+  }
+
   const uiToken =
     typeof options.uiToken === "string" && options.uiToken
       ? options.uiToken
@@ -210,12 +235,18 @@ export function createApp(options = {}) {
       }
       const instances = getInstances();
       const snapshot = store.snapshot(instances);
+      const extraAccounts = await getExtraAccounts();
+      const t3Instances = readEnabledT3Instances(resolvedT3Path);
       const payload = buildT3QuotaResponse(snapshot, {
         hidden: store.hidden,
         aliases: store.aliases,
+        groupLabels: store.groupLabels,
         sidebarMode: store.t3.sidebarMode,
         sortBy: store.t3.sortBy,
         instanceFilters: store.t3.instanceFilters,
+        extraProviders: store.extraProviders,
+        extraAccounts,
+        t3Instances,
       });
       sendJson(res, 200, payload);
       return;
@@ -258,6 +289,9 @@ export function createApp(options = {}) {
     if (req.method === "GET" && url.pathname === "/api/usage") {
       const instances = getInstances();
       const pub = store.getPublicSettings();
+      const discoverExtra = url.searchParams.get("discoverExtra") === "1";
+      const extraAccounts = await getExtraAccounts({ allowWhenDisabled: discoverExtra });
+      const t3Instances = readEnabledT3Instances(resolvedT3Path);
       const t3Status = readT3WireStatus({
         settingsPath: t3SettingsPath,
         port: getPort(),
@@ -273,6 +307,8 @@ export function createApp(options = {}) {
           dataDirMode: store.dataDirMode,
           ...pub,
           t3Status,
+          t3Instances,
+          extraAccounts,
           instances: store.snapshot(instances),
         },
         API_CORS_HEADERS,
@@ -379,6 +415,9 @@ export function createApp(options = {}) {
       }
 
       const pub = store.getPublicSettings();
+      const extraAccounts = store.extraProviders.enabled
+        ? await getExtraAccounts({ forceLive: targetId === "all" || targetId === "extra" })
+        : [];
       sendJson(
         res,
         200,
@@ -387,6 +426,7 @@ export function createApp(options = {}) {
           cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
           ...pub,
           results,
+          extraAccounts,
           instances: store.snapshot(instances),
         },
         API_CORS_HEADERS,
