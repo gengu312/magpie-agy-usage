@@ -57,3 +57,14 @@ test("sortBuckets places 5h before weekly and instanceTitle localizes default CL
   );
   assert.equal(V.disabledLabel({ window: "5h", disabled: true, description: "" }, { buckets: [] }, "zh-CN"), "暂不适用");
 });
+
+test("maskAccount and maskAccountLabel mask emails and labels when enabled", () => {
+  assert.equal(V.maskAccount("gzhnbufe@gmail.com", false), "gzhnbufe@gmail.com");
+  assert.equal(V.maskAccount("gzhnbufe@gmail.com", true), "gz***@gmail.com");
+  assert.equal(V.maskAccount("ab@example.com", true), "a***@example.com");
+  assert.equal(V.maskAccount("myaccount", true), "my***t");
+  assert.equal(V.maskAccountLabel("alice@example.com · Pro", true), "al***@example.com · Pro");
+  assert.equal(V.maskAccountLabel("Local Codex · plus", true), "Local Codex · plus");
+  assert.equal(V.bucketLabel({ window: "daily" }, "zh-CN"), "每日窗口");
+  assert.equal(V.windowTag({ window: "monthly" }, "en"), "30d");
+});

@@ -133,20 +133,22 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     assert.equal(ref2Json.results[0].outcome, "cooldown");
     assert.equal(calls, 1);
 
-    // Settings API persists viewMode, custom instance order, and hidden instances
+    // Settings API persists viewMode, maskAccounts, custom instance order, and hidden instances
     const setRes = await fetch(`${base}/api/settings`, {
       method: "POST",
       headers: jsonHeaders,
-      body: JSON.stringify({ viewMode: "list", order: ["t3:b", "default"], hidden: ["default"] }),
+      body: JSON.stringify({ viewMode: "list", maskAccounts: true, order: ["t3:b", "default"], hidden: ["default"] }),
     });
     const setJson = await setRes.json();
     assert.equal(setRes.status, 200);
     assert.equal(setJson.viewMode, "list");
+    assert.equal(setJson.maskAccounts, true);
     assert.deepEqual(setJson.order, ["t3:b", "default"]);
     assert.deepEqual(setJson.hidden, ["default"]);
 
     const usage2 = await (await fetch(`${base}/api/usage`, { headers: authHeaders })).json();
     assert.equal(usage2.viewMode, "list");
+    assert.equal(usage2.maskAccounts, true);
     assert.deepEqual(usage2.order, ["t3:b", "default"]);
     assert.deepEqual(usage2.hidden, ["default"]);
 

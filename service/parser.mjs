@@ -51,3 +51,19 @@ export function parseUsageOutput(rawText) {
     groups,
   };
 }
+
+/**
+ * Parses `agy login --status` stdout (e.g. "Signed in as user@example.com (Google OAuth).")
+ * and returns the signed-in account identifier (typically email) or null.
+ */
+export function parseLoginStatusOutput(rawText) {
+  if (typeof rawText !== "string") return null;
+  const text = rawText.trim();
+  if (!text) return null;
+  const signedIn = text.match(/(?:signed|logged)\s+in\s+as\s+([^\s()]+)/i);
+  if (signedIn && signedIn[1]) {
+    return signedIn[1].replace(/[.,;]+$/, "").trim() || null;
+  }
+  const email = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  return email ? email[0] : null;
+}

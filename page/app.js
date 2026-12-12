@@ -8,6 +8,7 @@
     lang: navigator.language || "en",
     autoRefreshMinutes: 0,
     viewMode: "cards",
+    maskAccounts: false,
     hidden: [],
     aliases: {},
     groupLabels: {},
@@ -85,6 +86,18 @@
       .forEach((b) => {
         b.setAttribute("aria-selected", String(b.dataset.view === state.viewMode));
       });
+    const maskBtn = $("maskToggle");
+    if (maskBtn) {
+      const t = V.text(state.lang);
+      const masked = Boolean(state.maskAccounts);
+      maskBtn.classList.toggle("active", masked);
+      maskBtn.setAttribute("aria-pressed", String(masked));
+      maskBtn.title = masked ? t.unmaskAccounts : t.maskAccounts;
+      maskBtn.setAttribute("aria-label", maskBtn.title);
+      maskBtn.innerHTML = masked
+        ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11M6.4 6.5a2.2 2.2 0 0 0 3.1 3.1M4.3 4.8C2.8 5.8 1.9 7.2 1.5 8c1 2.2 3.5 4 6.5 4 1.1 0 2.1-.2 3-.6M7.1 4.1c.3-.1.6-.1.9-.1 3 0 5.5 1.8 6.5 4-.4.9-1.1 1.8-2 2.5"/></svg>'
+        : '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8c1.1-2.4 3.5-4 6.5-4s5.4 1.6 6.5 4c-1.1 2.4-3.5 4-6.5 4S2.6 10.4 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>';
+    }
   }
 
   const UI_TOKEN = document.querySelector('meta[name="agy-token"]')?.getAttribute("content") || "";
@@ -214,10 +227,7 @@
         } else {
           const extra = state.extraAccounts.find((a) => a.id === instId);
           if (extra) {
-            const provDisplay =
-              state.groupLabels[extra.provider] ||
-              extra.provider.charAt(0).toUpperCase() + extra.provider.slice(1);
-            const txt = clean || `${provDisplay} · ${extra.label}`;
+            const txt = clean || V.maskAccountLabel(extra.label, state.maskAccounts);
             titleEl.textContent = txt;
             titleEl.title = txt;
           }
@@ -336,7 +346,11 @@
     const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
     const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
     const t3Origin = V.t3OriginText(inst, state.lang);
+    const accountStr = inst.account ? V.maskAccount(inst.account, state.maskAccounts) : "";
     const parts = [];
+    if (accountStr) {
+      parts.push(accountStr);
+    }
     if (t3Origin) {
       parts.push(t3Origin.replace(/\s*\([^)]+\)\s*$/, ""));
     }
@@ -380,6 +394,15 @@
       }
 
       card.querySelectorAll("[data-reset-time]").forEach((el) => {
+        const iso = el.dataset.resetTime;
+        const cd = V.formatCountdown(iso, nowMs);
+        el.textContent = cd === "0m" ? t.resetDue : t.resetsIn(cd);
+      });
+    }
+
+    const extraSec = $("extraSection");
+    if (extraSec && !extraSec.hidden) {
+      extraSec.querySelectorAll("[data-reset-time]").forEach((el) => {
         const iso = el.dataset.resetTime;
         const cd = V.formatCountdown(iso, nowMs);
         el.textContent = cd === "0m" ? t.resetDue : t.resetsIn(cd);
@@ -552,9 +575,11 @@
       meta.dataset.role = "meta";
       const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
       meta.textContent = formatCardMeta(inst, t, cdSec);
-      if (t3Origin) {
-        meta.title = `${t3Origin} · ${updatedStr}`;
-      }
+      const metaTitleParts = [];
+      if (inst.account) metaTitleParts.push(V.maskAccount(inst.account, state.maskAccounts));
+      if (t3Origin) metaTitleParts.push(t3Origin);
+      metaTitleParts.push(updatedStr);
+      meta.title = metaTitleParts.join(" · ");
 
       left.append(titleRow, meta);
       headLeft.append(left);
@@ -602,6 +627,19 @@
       if (state.editingIds.has(inst.id)) {
         const editor = document.createElement("div");
         editor.className = "card-editor";
+
+        if (inst.account) {
+          const acctRow = document.createElement("div");
+          acctRow.className = "editor-row";
+          const acctLbl = document.createElement("span");
+          acctLbl.className = "editor-label";
+          acctLbl.textContent = t.accountLabel;
+          const acctVal = document.createElement("span");
+          acctVal.className = "editor-static";
+          acctVal.textContent = V.maskAccount(inst.account, state.maskAccounts);
+          acctRow.append(acctLbl, acctVal);
+          editor.append(acctRow);
+        }
 
         if (t3Origin) {
           const originRow = document.createElement("div");
@@ -839,7 +877,8 @@
           const provDisplay =
             state.groupLabels[acct.provider] ||
             acct.provider.charAt(0).toUpperCase() + acct.provider.slice(1);
-          name.textContent = state.aliases[acct.id] || `${provDisplay} · ${acct.label}`;
+          const maskedLbl = V.maskAccountLabel(acct.label, state.maskAccounts);
+          name.textContent = state.aliases[acct.id] || `${provDisplay} · ${maskedLbl}`;
           const showBtn = document.createElement("button");
           showBtn.type = "button";
           showBtn.textContent = t.showItem;
@@ -1115,32 +1154,62 @@
     head.append(h);
 
     const grid = document.createElement("div");
-    grid.className = state.viewMode === "list" ? "instances list" : "instances";
+    const isList = state.viewMode === "list";
+    const isSingle = !isList && active.length === 1;
+    grid.className = isList ? "instances list" : isSingle ? "instances single" : "instances";
 
     for (const acct of active) {
       const card = document.createElement("article");
       card.className = "card";
       card.dataset.instId = acct.id;
 
+      const provDisplay =
+        state.groupLabels[acct.provider] ||
+        acct.provider.charAt(0).toUpperCase() + acct.provider.slice(1);
+      const maskedLabel = V.maskAccountLabel(acct.label, state.maskAccounts);
+      const defaultTitle = maskedLabel || provDisplay;
+
       const cHead = document.createElement("div");
       cHead.className = "card-head";
+      const headLeft = document.createElement("div");
+      headLeft.className = "card-head-left";
       const left = document.createElement("div");
       left.className = "card-head-main";
+
       const titleRow = document.createElement("div");
       titleRow.className = "card-title-row";
       const title = document.createElement("h2");
       title.className = "card-title";
-      const provDisplay =
-        state.groupLabels[acct.provider] ||
-        acct.provider.charAt(0).toUpperCase() + acct.provider.slice(1);
-      const defaultTitle = `${provDisplay} · ${acct.label}`;
       title.textContent = state.aliases[acct.id] || defaultTitle;
-      title.title = defaultTitle;
+      title.title = state.aliases[acct.id] ? `${state.aliases[acct.id]} (${defaultTitle})` : defaultTitle;
+
       const srcBadge = document.createElement("span");
       srcBadge.className = "badge";
       srcBadge.textContent = acct.source === "local" ? t.sourceLocal : t.sourceMagpie;
-      titleRow.append(title, srcBadge);
-      left.append(titleRow);
+
+      const statusBadge = document.createElement("span");
+      statusBadge.className = "badge ok";
+      statusBadge.textContent = t.statusOk;
+
+      titleRow.append(title, srcBadge, statusBadge);
+
+      const meta = document.createElement("div");
+      meta.className = "card-meta";
+      const metaParts = [];
+      if (state.aliases[acct.id] && maskedLabel) {
+        metaParts.push(maskedLabel);
+      }
+      metaParts.push(provDisplay);
+      if (acct.plan && !metaParts.some((p) => p.toLowerCase().includes(acct.plan.toLowerCase()))) {
+        metaParts.push(acct.plan);
+      }
+      const updatedStr = V.formatUpdatedTime(acct.asOf, state.lang);
+      metaParts.push(updatedStr.replace(/^(上次更新|Updated)\s*/i, ""));
+      meta.textContent = metaParts.join(" · ");
+      meta.title = meta.textContent;
+
+      left.append(titleRow, meta);
+      headLeft.append(left);
 
       const cActions = document.createElement("div");
       cActions.className = "card-head-actions";
@@ -1171,12 +1240,26 @@
       hideBtn.addEventListener("click", () => hideInstance(acct.id));
 
       cActions.append(editBtn, hideBtn);
-      cHead.append(left, cActions);
+      cHead.append(headLeft, cActions);
       card.append(cHead);
 
       if (state.editingIds.has(acct.id)) {
         const editor = document.createElement("div");
         editor.className = "card-editor";
+
+        if (maskedLabel) {
+          const acctRow = document.createElement("div");
+          acctRow.className = "editor-row";
+          const acctLbl = document.createElement("span");
+          acctLbl.className = "editor-label";
+          acctLbl.textContent = t.accountLabel;
+          const acctVal = document.createElement("span");
+          acctVal.className = "editor-static";
+          acctVal.textContent = maskedLabel;
+          acctRow.append(acctLbl, acctVal);
+          editor.append(acctRow);
+        }
+
         const aliasRow = document.createElement("div");
         aliasRow.className = "editor-row";
         const aliasLbl = document.createElement("span");
@@ -1200,14 +1283,26 @@
         card.append(editor);
       }
 
-      const groupEl = document.createElement("div");
+      const groupsEl = document.createElement("div");
+      groupsEl.className = "groups";
+
+      const groupEl = document.createElement("section");
       groupEl.className = "group";
+
+      const gHead = document.createElement("div");
+      gHead.className = "group-head";
+      const gTitle = document.createElement("h3");
+      gTitle.className = "group-title";
+      gTitle.textContent = provDisplay;
+      gHead.append(gTitle);
+      groupEl.append(gHead);
+
       const bucketsEl = document.createElement("div");
       bucketsEl.className = "buckets";
 
-      for (const w of acct.windows || []) {
+      for (const w of V.sortBuckets(acct.windows || [])) {
         const bEl = document.createElement("div");
-        bEl.className = "bucket";
+        bEl.className = "bucket" + (w.disabled ? " disabled" : "");
         const row = document.createElement("div");
         row.className = "bucket-row";
 
@@ -1215,31 +1310,31 @@
         labelWrap.className = "bucket-label";
         const tag = document.createElement("span");
         tag.className = "win-tag";
-        tag.textContent = w.window === "5h" ? "5h" : w.window === "weekly" ? "7d" : w.window || "Q";
+        tag.textContent = V.windowTag(w, state.lang);
         const lbl = document.createElement("span");
-        lbl.textContent =
-          w.window === "5h"
-            ? t.window5h
-            : w.window === "weekly"
-              ? t.windowWeekly
-              : w.name || w.window;
+        lbl.textContent = V.bucketLabel(w, state.lang);
         labelWrap.append(tag, lbl);
 
         const values = document.createElement("span");
         values.className = "bucket-values";
-        const tone = V.toneForFraction(w.remainingFraction, false);
+        const tone = V.toneForFraction(w.remainingFraction, Boolean(w.disabled));
         const pctEl = document.createElement("span");
         pctEl.className = `pct ${tone}`;
         pctEl.textContent = V.formatPercent(w.remainingFraction);
         values.append(pctEl);
 
-        if (V.isValidResetTime(w.resetTime)) {
+        if (!w.disabled && V.isValidResetTime(w.resetTime)) {
           const cd = V.formatCountdown(w.resetTime, nowMs);
           const resetEl = document.createElement("span");
           resetEl.className = "reset";
           resetEl.dataset.resetTime = w.resetTime;
           resetEl.textContent = cd === "0m" ? t.resetDue : t.resetsIn(cd);
           resetEl.title = w.resetTime;
+          values.append(resetEl);
+        } else if (!w.disabled && w.remainingFraction >= 1) {
+          const resetEl = document.createElement("span");
+          resetEl.className = "reset";
+          resetEl.textContent = t.unusedWindow;
           values.append(resetEl);
         }
 
@@ -1249,7 +1344,9 @@
         bar.className = "bar" + (tone === "low" ? " low" : "");
         const fill = document.createElement("i");
         fill.className = tone;
-        const widthPct = Math.max(0, Math.min(100, Math.round((Number(w.remainingFraction) || 0) * 100)));
+        const widthPct = w.disabled
+          ? 0
+          : Math.max(0, Math.min(100, Math.round((Number(w.remainingFraction) || 0) * 100)));
         fill.style.width = `${widthPct}%`;
         bar.append(fill);
 
@@ -1258,7 +1355,8 @@
       }
 
       groupEl.append(bucketsEl);
-      card.append(groupEl);
+      groupsEl.append(groupEl);
+      card.append(groupsEl);
       grid.append(card);
     }
 
@@ -1410,6 +1508,9 @@
       if (VALID_VIEW_MODES.has(res.viewMode)) {
         state.viewMode = res.viewMode;
       }
+      if (typeof res.maskAccounts === "boolean") {
+        state.maskAccounts = res.maskAccounts;
+      }
       if (Array.isArray(res.hidden)) {
         state.hidden = res.hidden;
       }
@@ -1556,9 +1657,24 @@
     }
   }
 
+  async function toggleMaskAccounts() {
+    state.maskAccounts = !state.maskAccounts;
+    render();
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ maskAccounts: state.maskAccounts }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
   async function init() {
     applyBootTheme();
 
+    $("maskToggle")?.addEventListener("click", toggleMaskAccounts);
     $("settingsToggle")?.addEventListener("click", async () => {
       state.settingsOpen = !state.settingsOpen;
       renderSettingsPanel();

@@ -288,6 +288,7 @@ export function createApp(options = {}) {
 
     if (req.method === "GET" && url.pathname === "/api/usage") {
       const instances = getInstances();
+      await store.ensureAccounts(instances);
       const pub = store.getPublicSettings();
       const discoverExtra = url.searchParams.get("discoverExtra") === "1";
       const extraAccounts = await getExtraAccounts({ allowWhenDisabled: discoverExtra });

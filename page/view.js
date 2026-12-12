@@ -10,6 +10,9 @@
       editItem: "Customize",
       aliasLabel: "Display name",
       aliasPlaceholder: "Custom name (e.g. Main)",
+      accountLabel: "Account",
+      maskAccounts: "Mask account names",
+      unmaskAccounts: "Show full account names",
       t3OriginLabel: "T3 Code",
       t3OriginFmt: (name, id) => {
         const cleanName = String(name || "").trim();
@@ -70,8 +73,12 @@
       readyToRefresh: "Ready",
       win5h: "5h",
       winWeekly: "7d",
+      winDaily: "1d",
+      winMonthly: "30d",
       win5hLabel: "5-hour window",
       winWeeklyLabel: "7-day window",
+      winDailyLabel: "Daily window",
+      winMonthlyLabel: "Monthly window",
       disabled: "N/A",
       disabledWeeklyHit: "Weekly limit hit",
       resetsIn: (d) => `Resets in ${d}`,
@@ -108,6 +115,9 @@
       editItem: "自定义条目",
       aliasLabel: "显示名称",
       aliasPlaceholder: "自定义简称（如：主力 / 备用）",
+      accountLabel: "登录账号",
+      maskAccounts: "隐藏/打码账号名",
+      unmaskAccounts: "显示完整账号名",
       t3OriginLabel: "T3 原名",
       t3OriginFmt: (name, id) => {
         const cleanName = String(name || "").trim();
@@ -168,8 +178,12 @@
       readyToRefresh: "可刷新",
       win5h: "5h",
       winWeekly: "7d",
+      winDaily: "1d",
+      winMonthly: "30d",
       win5hLabel: "5 小时窗口",
       winWeeklyLabel: "7 天窗口",
+      winDailyLabel: "每日窗口",
+      winMonthlyLabel: "月度窗口",
       disabled: "暂不适用",
       disabledWeeklyHit: "周额度已用尽",
       resetsIn: (d) => `${d} 后重置`,
@@ -296,14 +310,47 @@
     const t = text(lang);
     if (bucket.window === "5h") return t.win5hLabel;
     if (bucket.window === "weekly") return t.winWeeklyLabel;
-    return bucket.name || bucket.window || bucket.id;
+    if (bucket.window === "daily") return t.winDailyLabel;
+    if (bucket.window === "monthly") return t.winMonthlyLabel;
+    return bucket.name || bucket.window || bucket.id || "Quota";
   }
 
   function windowTag(bucket, lang) {
     const t = text(lang);
     if (bucket.window === "5h") return t.win5h;
     if (bucket.window === "weekly") return t.winWeekly;
-    return bucket.window || "?";
+    if (bucket.window === "daily") return t.winDaily;
+    if (bucket.window === "monthly") return t.winMonthly;
+    return bucket.window || "Q";
+  }
+
+  const PLAN_TOKEN_RE = /^(?:free|plus|pro|max|team|teams|business|enterprise|ultra|starter|basic|personal|local codex)$/i;
+
+  function maskAccount(raw, masked) {
+    const str = String(raw || "").trim();
+    if (!str || !masked) return str;
+    const atIdx = str.indexOf("@");
+    if (atIdx > 0) {
+      const local = str.slice(0, atIdx);
+      const domain = str.slice(atIdx + 1);
+      const keep = local.length <= 2 ? 1 : 2;
+      return `${local.slice(0, keep)}***@${domain}`;
+    }
+    if (str.length <= 3) return "***";
+    return `${str.slice(0, 2)}***${str.slice(-1)}`;
+  }
+
+  function maskAccountLabel(label, masked) {
+    const str = String(label || "").trim();
+    if (!str || !masked) return str;
+    return str
+      .split(" · ")
+      .map((part) => {
+        const clean = part.trim();
+        if (!clean || PLAN_TOKEN_RE.test(clean)) return clean;
+        return maskAccount(clean, true);
+      })
+      .join(" · ");
   }
 
   function disabledLabel(bucket, group, lang) {
@@ -335,6 +382,8 @@
     remainingCooldownSeconds,
     bucketLabel,
     windowTag,
+    maskAccount,
+    maskAccountLabel,
     disabledLabel,
     stripGroupModelHint,
   };

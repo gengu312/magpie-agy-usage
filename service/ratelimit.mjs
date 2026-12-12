@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { parseUsageOutput } from "./parser.mjs";
+import { parseLoginStatusOutput, parseUsageOutput } from "./parser.mjs";
 import {
   ALLOWED_T3_SIDEBAR_MODES,
   ALLOWED_T3_SORT_MODES,
@@ -118,13 +118,27 @@ export function buildCliEnv(instance, baseEnv = process.env, homesRoot) {
 }
 
 export async function runOfficialAgyUsage(instance, agyBin, homesRoot) {
-  const env = buildCliEnv(instance, homesRoot);
+  const env = buildCliEnv(instance, process.env, homesRoot);
   const { stdout } = await execFileAsync(agyBin, ["usage", "--json"], {
     env,
     timeout: CLI_TIMEOUT_MS,
     maxBuffer: 2 * 1024 * 1024,
   });
   return parseUsageOutput(stdout);
+}
+
+export async function runOfficialAgyAccount(instance, agyBin, homesRoot) {
+  const env = buildCliEnv(instance, process.env, homesRoot);
+  try {
+    const { stdout } = await execFileAsync(agyBin, ["login", "--status"], {
+      env,
+      timeout: 5_000,
+      maxBuffer: 256 * 1024,
+    });
+    return parseLoginStatusOutput(stdout);
+  } catch {
+    return null;
+  }
 }
 
 export class QuotaStore {
@@ -140,12 +154,20 @@ export class QuotaStore {
     this.cooldownMs = Math.max(DEFAULT_COOLDOWN_MS, Number(options.cooldownMs) || DEFAULT_COOLDOWN_MS);
     this.now = options.now || (() => Date.now());
     this.runner = options.runner || runOfficialAgyUsage;
+    this.accountRunner =
+      options.accountRunner !== undefined
+        ? options.accountRunner
+        : options.runner
+          ? null
+          : runOfficialAgyAccount;
     this.agyBin = options.agyBin || "agy";
     this.inFlight = new Map();
+    this.accountInFlight = new Map();
     const loaded = this.#loadCache();
     this.records = loaded.records;
     this.autoRefreshMinutes = loaded.autoRefreshMinutes;
     this.viewMode = loaded.viewMode;
+    this.maskAccounts = loaded.maskAccounts;
     this.order = loaded.order;
     this.hidden = loaded.hidden;
     this.aliases = loaded.aliases;
@@ -166,6 +188,7 @@ export class QuotaStore {
         const mins = Number(parsed.autoRefreshMinutes);
         const autoRefreshMinutes = ALLOWED_AUTO_REFRESH_MINUTES.has(mins) ? mins : 0;
         const viewMode = ALLOWED_VIEW_MODES.has(parsed.viewMode) ? parsed.viewMode : "cards";
+        const maskAccounts = Boolean(parsed.maskAccounts);
         const order = Array.isArray(parsed.order)
           ? parsed.order.filter((id) => typeof id === "string" && id.trim())
           : [];
@@ -201,6 +224,7 @@ export class QuotaStore {
           records,
           autoRefreshMinutes,
           viewMode,
+          maskAccounts,
           order,
           hidden,
           aliases,
@@ -217,6 +241,7 @@ export class QuotaStore {
       records: {},
       autoRefreshMinutes: 0,
       viewMode: "cards",
+      maskAccounts: false,
       order: [],
       hidden: [],
       aliases: {},
@@ -244,6 +269,7 @@ export class QuotaStore {
             updatedAt: new Date(this.now()).toISOString(),
             autoRefreshMinutes: this.autoRefreshMinutes,
             viewMode: this.viewMode,
+            maskAccounts: this.maskAccounts,
             order: this.order,
             hidden: this.hidden,
             aliases: this.aliases,
@@ -276,6 +302,12 @@ export class QuotaStore {
         throw new Error("viewMode must be 'cards' or 'list'");
       }
       this.viewMode = patch.viewMode;
+    }
+    if (patch.maskAccounts !== undefined) {
+      if (typeof patch.maskAccounts !== "boolean") {
+        throw new Error("maskAccounts must be a boolean");
+      }
+      this.maskAccounts = patch.maskAccounts;
     }
     if (patch.order !== undefined) {
       if (!Array.isArray(patch.order) || !patch.order.every((id) => typeof id === "string")) {
@@ -372,6 +404,7 @@ export class QuotaStore {
     return {
       autoRefreshMinutes: this.autoRefreshMinutes,
       viewMode: this.viewMode,
+      maskAccounts: this.maskAccounts,
       order: this.order,
       hidden: this.hidden,
       aliases: this.aliases,
@@ -418,6 +451,7 @@ export class QuotaStore {
         t3DisplayName: inst.t3DisplayName || null,
         label: inst.label,
         alias: this.aliases[inst.id] || "",
+        account: rec?.account || null,
         source: inst.source,
         isolated: Boolean(inst.isolated),
         sharedWith: Array.isArray(inst.sharedWith) ? inst.sharedWith : [],
@@ -445,6 +479,41 @@ export class QuotaStore {
         serverTime: new Date(nowMs).toISOString(),
       };
     });
+  }
+
+  async probeAccount(instance) {
+    if (!this.accountRunner || !instance?.exists) return null;
+    if (this.accountInFlight.has(instance.id)) {
+      return this.accountInFlight.get(instance.id);
+    }
+    const task = (async () => {
+      try {
+        const account = await this.accountRunner(instance, this.agyBin, this.homesRoot);
+        if (typeof account === "string" && account.trim()) {
+          const clean = account.trim();
+          const prev = this.records[instance.id] || {};
+          if (prev.account !== clean) {
+            this.records[instance.id] = { ...prev, account: clean };
+            this.#saveCache();
+          }
+          return clean;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        this.accountInFlight.delete(instance.id);
+      }
+    })();
+    this.accountInFlight.set(instance.id, task);
+    return task;
+  }
+
+  async ensureAccounts(instances) {
+    if (!this.accountRunner || !Array.isArray(instances)) return;
+    const missing = instances.filter((inst) => inst?.exists && !this.records[inst.id]?.account);
+    if (missing.length === 0) return;
+    await Promise.all(missing.map((inst) => this.probeAccount(inst)));
   }
 
   async refreshInstance(instance) {
@@ -482,11 +551,16 @@ export class QuotaStore {
       this.#saveCache();
 
       try {
-        const data = await this.runner(instance, this.agyBin, this.homesRoot);
+        const [data, account] = await Promise.all([
+          this.runner(instance, this.agyBin, this.homesRoot),
+          this.accountRunner ? this.probeAccount(instance) : Promise.resolve(null),
+        ]);
+        const prevAccount = this.records[instance.id]?.account || prev.account || null;
         this.records[instance.id] = {
           lastAttemptAt: attemptAt,
           lastFetchedAt: this.now(),
           error: null,
+          account: account || prevAccount,
           data,
         };
         this.#saveCache();

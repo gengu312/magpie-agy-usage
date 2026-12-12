@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseUsageOutput } from "../service/parser.mjs";
+import { parseLoginStatusOutput, parseUsageOutput } from "../service/parser.mjs";
 
 const SAMPLE = JSON.stringify({
   conversation_id: "",
@@ -69,4 +69,11 @@ test("parseUsageOutput rejects invalid JSON and non-success status", () => {
   assert.throws(() => parseUsageOutput("not json"), /Invalid JSON/);
   assert.throws(() => parseUsageOutput(JSON.stringify({ status: "ERROR" })), /status ERROR/);
   assert.throws(() => parseUsageOutput(JSON.stringify({ status: "SUCCESS", command: {} })), /Missing command.data.groups/);
+});
+
+test("parseLoginStatusOutput extracts signed-in email and handles unauthenticated output", () => {
+  assert.equal(parseLoginStatusOutput("Signed in as alice@example.com (Google OAuth).\n"), "alice@example.com");
+  assert.equal(parseLoginStatusOutput("Logged in as bob.dev@gmail.com."), "bob.dev@gmail.com");
+  assert.equal(parseLoginStatusOutput("Not signed in."), null);
+  assert.equal(parseLoginStatusOutput(""), null);
 });
