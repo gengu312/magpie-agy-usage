@@ -68,3 +68,12 @@ test("maskAccount and maskAccountLabel mask emails and labels when enabled", () 
   assert.equal(V.bucketLabel({ window: "daily" }, "zh-CN"), "每日窗口");
   assert.equal(V.windowTag({ window: "monthly" }, "en"), "30d");
 });
+
+test('sign-in errors distinguish stale quota from a missing snapshot', () => {
+  const inst = { error: 'Command failed: /private/agy usage --json Error: Please sign in to view account usage.' };
+  assert.doesNotMatch(V.usageError(inst, 'zh'), /private|缓存/);
+  inst.data = { groups: [] };
+  inst.lastFetchedAt = '2026-12-12T14:03:22Z';
+  assert.match(V.usageError(inst, 'zh'), /缓存.*:03:22/);
+  assert.match(V.usageError(inst, 'en'), /cached data/);
+});

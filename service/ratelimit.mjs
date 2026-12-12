@@ -51,18 +51,38 @@ export function getDefaultCachePath(options = {}) {
 }
 
 function ensureSymlink(target, linkPath) {
-  try {
-    const existing = fs.readlinkSync(linkPath);
-    if (existing === target) return;
-    fs.unlinkSync(linkPath);
-  } catch {
-    try {
-      fs.rmSync(linkPath, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+  const current = fs.lstatSync(linkPath, { throwIfNoEntry: false });
+  if (current?.isSymbolicLink() && fs.readlinkSync(linkPath) === target) return;
+  if (!current) {
+    fs.symlinkSync(target, linkPath);
+    return;
   }
-  fs.symlinkSync(target, linkPath);
+  // Replace only the directory entry, never recursively remove a directory.
+  const pending = `${linkPath}.${process.pid}.tmp`;
+  fs.symlinkSync(target, pending);
+  try {
+    fs.renameSync(pending, linkPath);
+  } finally {
+    fs.rmSync(pending, { force: true });
+  }
+}
+
+function prepareAcpLogin(source, virtualHome, cliDir) {
+  const login = path.join(cliDir, "antigravity-oauth-token");
+  const marker = path.join(virtualHome, ".acp-source");
+  const stat = fs.statSync(source, { bigint: true });
+  const version = JSON.stringify([source, String(stat.dev), String(stat.ino), String(stat.ctimeNs)]);
+  // agy can atomically replace its initial link with a refreshed local file.
+  // Reuse that file only while the originating ACP login is still the same.
+  const sameSource = fs.lstatSync(marker, { throwIfNoEntry: false })?.isFile() &&
+    fs.readFileSync(marker, "utf8") === version;
+  if (sameSource && fs.lstatSync(login, { throwIfNoEntry: false })?.isFile()) return;
+  ensureSymlink(source, login);
+  if (!sameSource) {
+    const pending = `${marker}.${process.pid}.tmp`;
+    fs.writeFileSync(pending, version, { mode: 0o600, flag: "wx" });
+    fs.renameSync(pending, marker);
+  }
 }
 
 /**
@@ -90,7 +110,7 @@ export function ensureVirtualHome(instance, homesRoot = path.join(getDataDir(), 
     }
     const cliDir = path.join(geminiPath, "antigravity-cli");
     fs.mkdirSync(cliDir, { recursive: true });
-    ensureSymlink(instance.tokenPath, path.join(cliDir, "antigravity-oauth-token"));
+    prepareAcpLogin(instance.tokenPath, virtualHome, cliDir);
   } else {
     ensureSymlink(instance.configDir, geminiPath);
   }
@@ -511,7 +531,7 @@ export class QuotaStore {
 
   async ensureAccounts(instances) {
     if (!this.accountRunner || !Array.isArray(instances)) return;
-    const missing = instances.filter((inst) => inst?.exists && !this.records[inst.id]?.account);
+    const missing = instances.filter((inst) => inst?.exists && !this.inFlight.has(inst.id) && !this.records[inst.id]?.account);
     if (missing.length === 0) return;
     await Promise.all(missing.map((inst) => this.probeAccount(inst)));
   }
@@ -551,10 +571,11 @@ export class QuotaStore {
       this.#saveCache();
 
       try {
-        const [data, account] = await Promise.all([
-          this.runner(instance, this.agyBin, this.homesRoot),
-          this.accountRunner ? this.probeAccount(instance) : Promise.resolve(null),
-        ]);
+        // Both commands may update the same CLI session. Never overlap them.
+        const pendingAccount = this.accountInFlight.get(instance.id);
+        const existingAccount = pendingAccount ? await pendingAccount : null;
+        const data = await this.runner(instance, this.agyBin, this.homesRoot);
+        const account = existingAccount || await this.probeAccount(instance);
         const prevAccount = this.records[instance.id]?.account || prev.account || null;
         this.records[instance.id] = {
           lastAttemptAt: attemptAt,

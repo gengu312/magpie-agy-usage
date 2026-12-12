@@ -168,3 +168,31 @@ test("HTTP server GET /api/usage never triggers CLI and POST /api/refresh respec
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('account discovery and usage never overlap for the same instance', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-serial-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const inst = { id: 'test', exists: true };
+  for (const accountFirst of [true, false]) {
+    const events = [];
+    const store = new QuotaStore({
+      cacheFile: path.join(dir, `${accountFirst}.json`),
+      runner: async () => {
+        events.push('usage');
+        await Promise.resolve();
+        events.push('done');
+        return MOCK_USAGE;
+      },
+      accountRunner: async () => {
+        events.push('account');
+        await Promise.resolve();
+        events.push('ready');
+        return 'test';
+      },
+    });
+    const first = accountFirst ? store.ensureAccounts([inst]) : store.refreshInstance(inst);
+    const second = accountFirst ? store.refreshInstance(inst) : store.ensureAccounts([inst]);
+    await Promise.all([first, second]);
+    assert.deepEqual(events, accountFirst ? ['account', 'ready', 'usage', 'done'] : ['usage', 'done', 'account', 'ready']);
+  }
+});

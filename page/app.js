@@ -770,7 +770,7 @@
       if (inst.error) {
         const errBox = document.createElement("div");
         errBox.className = "card-error";
-        errBox.textContent = inst.error;
+        errBox.textContent = V.usageError(inst, state.lang);
         card.append(errBox);
       }
 

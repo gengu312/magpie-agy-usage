@@ -110,3 +110,22 @@ test("discoverInstances supports both antigravity-acp and antigravity-cli isolat
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('preserves CLI refreshes until the source ACP login changes', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-session-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tokenPath = path.join(root, 'source');
+  fs.writeFileSync(tokenPath, '');
+  const inst = { isolated: true, id: 'test', configDir: root, tokenSourceSubdir: 'antigravity-acp', tokenPath };
+  const prepare = () => buildCliEnv(inst, {}, root);
+  const login = path.join(prepare().HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  const replacement = path.join(root, 'replacement');
+  fs.writeFileSync(replacement, '');
+  fs.renameSync(replacement, login);
+  prepare();
+  assert.ok(fs.lstatSync(login).isFile());
+  fs.writeFileSync(replacement, '');
+  fs.renameSync(replacement, tokenPath);
+  prepare();
+  assert.equal(fs.readlinkSync(login), tokenPath);
+});

@@ -344,6 +344,18 @@
     return `${t.lastUpdated} ${hh}:${mm}:${ss}`;
   }
 
+  function usageError(inst, lang) {
+    const zh = lang.startsWith("zh");
+    const signIn = /please sign in to view account usage/i.test(inst.error);
+    const message = signIn
+      ? (zh ? "AGY 暂时无法验证登录，请稍后刷新。若仍失败，请检查该实例的登录状态。"
+        : "AGY could not verify your sign-in. Retry later or check this instance’s sign-in status.")
+      : inst.error;
+    if (!inst.data || !inst.lastFetchedAt) return message;
+    const updated = formatUpdatedTime(inst.lastFetchedAt, lang);
+    return zh ? `${message} 下方为缓存（${updated}）。` : `${message} Showing cached data (${updated}).`;
+  }
+
   function remainingCooldownSeconds(nextAllowedAt, nowMs = Date.now()) {
     if (!nextAllowedAt) return 0;
     const target = Date.parse(nextAllowedAt);
@@ -425,6 +437,7 @@
     isValidResetTime,
     formatCountdown,
     formatUpdatedTime,
+    usageError,
     remainingCooldownSeconds,
     bucketLabel,
     windowTag,
