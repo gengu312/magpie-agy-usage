@@ -74,27 +74,85 @@ function classifyWindowType(name) {
   return "other";
 }
 
+function nonEmptyString(value) {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+function quotaNumber(value) {
+  return typeof value === "number" ? value : Number(nonEmptyString(value));
+}
+
+function finiteFields(source, keys) {
+  const fields = {};
+  for (const key of keys) {
+    const value = source?.[key];
+    if (Number.isFinite(value)) fields[key] = value;
+  }
+  return fields;
+}
+
+function normalizeMagpieHolds(rawHolds) {
+  const holds = finiteFields(rawHolds, ["tokens", "cost"]);
+  const routed = finiteFields(rawHolds?.routed, ["calls", "tokens", "cacheRead", "cost"]);
+  if (Object.keys(routed).length) holds.routed = routed;
+  return Object.keys(holds).length ? holds : undefined;
+}
+
+function normalizeMagpieResets(rawResets) {
+  const resets = finiteFields(rawResets, ["count"]);
+  const until = nonEmptyString(rawResets?.until);
+  if (until) resets.until = until;
+  if (Array.isArray(rawResets?.each)) {
+    const each = rawResets.each.flatMap((reset) => {
+      const until = nonEmptyString(reset?.until);
+      return until ? [{ until }] : [];
+    });
+    if (each.length) resets.each = each;
+  }
+  return Object.keys(resets).length ? resets : undefined;
+}
+
+function normalizeMagpieAccountMetadata(quota) {
+  const metadata = finiteFields(quota, ["resetsUsed"]);
+  for (const key of ["balance", "until", "lastServedAt", "readAt"]) {
+    const value = nonEmptyString(quota[key]);
+    if (value) metadata[key] = value;
+  }
+  if (typeof quota.last === "boolean") metadata.last = quota.last;
+  if (typeof quota.readError === "boolean") {
+    metadata.readError = quota.readError;
+  } else if (nonEmptyString(quota.readError)) {
+    metadata.readError = true;
+  }
+  const resets = normalizeMagpieResets(quota.resets);
+  if (resets) metadata.resets = resets;
+  return metadata;
+}
+
 function normalizeMagpieWindow(w) {
   if (!w || typeof w !== "object") return null;
   if (w.text || w.unlimited) return null;
-  const usedNum = Number(w.used);
+  const usedNum = quotaNumber(w.used);
   if (!Number.isFinite(usedNum)) return null;
   const clampedUsed = Math.max(0, Math.min(100, usedNum));
   const remainingFraction = Math.max(0, Math.min(1, (100 - clampedUsed) / 100));
+  const holds = normalizeMagpieHolds(w.holds);
   return {
     window: classifyWindowType(w.name),
     name: String(w.name || "Quota").trim() || "Quota",
     remainingFraction,
     usedPercent: Math.round(clampedUsed * 10) / 10,
-    resetTime: typeof w.resetsAt === "string" && w.resetsAt.trim() ? w.resetsAt.trim() : null,
+    resetTime: nonEmptyString(w.resetsAt) ?? null,
     disabled: false,
+    ...(typeof w.credits === "boolean" && { credits: w.credits }),
+    ...(holds && { holds }),
   };
 }
 
 /**
  * Normalize raw items from Magpie `GET /v1/magpie/quotas`.
  * Skips Antigravity/agy-cli entries (handled natively by `agy usage --json`)
- * and skips accounts with errors or no usable quota windows.
+ * and skips accounts with errors or with neither usable quota windows nor a balance.
  */
 export function normalizeMagpieQuotas(rawList) {
   const list = Array.isArray(rawList)
@@ -118,7 +176,8 @@ export function normalizeMagpieQuotas(rawList) {
     const windows = (Array.isArray(q.windows) ? q.windows : [])
       .map(normalizeMagpieWindow)
       .filter(Boolean);
-    if (windows.length === 0) continue;
+    const metadata = normalizeMagpieAccountMetadata(q);
+    if (windows.length === 0 && !metadata.balance) continue;
 
     const remotePrefix = rawProv.includes("/") ? rawProv.slice(0, rawProv.lastIndexOf("/")).trim() : "";
     const identity = String(q.alias || q.user || q.seat || q.plan || `acct-${i + 1}`).trim();
@@ -139,7 +198,7 @@ export function normalizeMagpieQuotas(rawList) {
       labelParts.push(planTag);
     }
 
-    accounts.push({
+    const account = {
       id,
       provider,
       rawProvider: rawProv,
@@ -149,7 +208,13 @@ export function normalizeMagpieQuotas(rawList) {
       plan: planTag,
       asOf: typeof q.asOf === "string" ? q.asOf : null,
       windows,
-    });
+      ...metadata,
+    };
+    if (typeof q.user === "string" && q.user.trim()) {
+      // The original user is needed to find history and stays on the server.
+      Object.defineProperty(account, "user", { value: q.user });
+    }
+    accounts.push(account);
   }
 
   return accounts;
@@ -208,7 +273,7 @@ function collectJsonlFiles(dir, out = []) {
 
 function normalizeLocalCodexWindow(slot, fallbackType, fallbackName) {
   if (!slot || typeof slot !== "object") return null;
-  const used = Number(slot.used_percent);
+  const used = quotaNumber(slot.used_percent);
   if (!Number.isFinite(used)) return null;
   const clampedUsed = Math.max(0, Math.min(100, used));
   const mins = Number(slot.window_minutes);
@@ -239,6 +304,15 @@ function normalizeLocalCodexWindow(slot, fallbackType, fallbackName) {
     resetTime,
     disabled: false,
   };
+}
+
+function normalizeLocalCodexBalance(credits) {
+  if (credits?.unlimited === true) return "Unlimited credits";
+  const balance = credits?.balance;
+  if (Number.isFinite(quotaNumber(balance))) {
+    return `${String(balance).trim()} credits`;
+  }
+  return undefined;
 }
 
 /**
@@ -277,7 +351,8 @@ export function readLocalCodexQuota(options = {}) {
         normalizeLocalCodexWindow(rl.primary, "5h", "5 hours"),
         normalizeLocalCodexWindow(rl.secondary, "weekly", "7 days"),
       ].filter(Boolean);
-      if (windows.length === 0) continue;
+      const balance = normalizeLocalCodexBalance(rl.credits);
+      if (windows.length === 0 && !balance) continue;
 
       const plan = typeof rl.plan_type === "string" && rl.plan_type.trim() ? rl.plan_type.trim() : "";
       const asOf =
@@ -295,6 +370,7 @@ export function readLocalCodexQuota(options = {}) {
         plan,
         asOf,
         windows,
+        ...(balance && { balance }),
       };
     }
   }

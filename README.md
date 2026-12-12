@@ -16,6 +16,12 @@ This plugin is built to stay **100% within official, sanctioned `agy` CLI usage*
   - Auto-refresh is **off by default** (optional intervals: `15m` / `30m` / `60m`).
 - **Instant local cache**: Persists the latest snapshot to `~/.config/magpie/plugin-data/magpie-agy-usage/cache.json`. Opening the sidebar renders cached quota immediately without triggering network calls.
 
+## Codex credits and other providers
+
+Enable other AI quotas in Settings and choose Magpie, local Codex snapshots, or both. Cards show reported balances and reset counts. Expand **Usage details** for available expiry dates, recent activity, per-window Magpie traffic and estimated cost, and seven days of remaining quota. History loads on demand from Magpie. For local Codex accounts in Magpie, the read-only `magpie quota auto-reset` command also reports recognized reset policies. Missing balances are omitted. Local snapshots reflect the last recorded usage.
+
+**Show remaining Codex credits in T3** is off by default. Enabling it adds a compact balance to existing Codex quota rows, including rows forwarded to other chats. Forwarding has its own switch.
+
 ## Supported Instances
 
 1. **Default local `agy` CLI** (`~/.gemini`)

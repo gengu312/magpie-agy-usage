@@ -9,6 +9,11 @@ export const T3_QUOTAS_PATH = "/v1/t3/quotas";
 export const ALLOWED_T3_SIDEBAR_MODES = new Set(["all-mark-active", "others-only", "per-instance"]);
 export const ALLOWED_T3_SORT_MODES = new Set(["by-window", "by-model"]);
 
+const compactCreditFormatter = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
 export function normalizeGroupLabels(raw) {
   const out = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
@@ -37,6 +42,7 @@ export function normalizeExtraProviders(raw) {
     enabled,
     codexSource,
     enabledProviders,
+    showCreditsInT3: obj.showCreditsInT3 === true,
     forwardToOtherChats,
     forwardTargets,
   };
@@ -203,15 +209,42 @@ function buildWindowsForInstance(
   return windows;
 }
 
+function formatCredits(balance) {
+  if (typeof balance !== "string") return "";
+  const match = balance.trim().match(/^(-?\d+(?:\.\d+)?)\s+credits?$/i);
+  if (!match) return "";
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount)) return "";
+
+  const display = Math.abs(amount) < 1_000
+    ? String(amount)
+    : compactCreditFormatter.format(amount).toLowerCase();
+  return ` · ${display} cr`;
+}
+
 function buildWindowsForExtraAccount(
   acct,
-  { groupLabels = {}, aliases = {}, includeAccountName = false, marker = "", idPrefix = "", sortBy = "by-window" },
+  {
+    groupLabels = {},
+    aliases = {},
+    includeAccountName = false,
+    marker = "",
+    idPrefix = "",
+    sortBy = "by-window",
+    showCreditsInT3 = false,
+  },
 ) {
   const rawWindows = Array.isArray(acct?.windows) ? acct.windows : [];
   const provKey = String(acct?.provider || "").toLowerCase();
   const provLabel = groupLabels[provKey] || defaultProviderDisplayName(provKey);
   const customAlias =
     aliases && typeof aliases[acct.id] === "string" ? aliases[acct.id].trim() : "";
+  const baseName = customAlias
+    ? customAlias
+    : includeAccountName && acct.label
+      ? `${provLabel} (${acct.label})`
+      : provLabel;
+  const credits = showCreditsInT3 && provKey === "codex" ? formatCredits(acct.balance) : "";
   const windows = [];
 
   for (let i = 0; i < rawWindows.length; i += 1) {
@@ -221,12 +254,7 @@ function buildWindowsForExtraAccount(
     const is7d = w.window === "weekly";
     const winShort = is5h ? "5h" : is7d ? "7d" : String(w.name || w.window || "").trim();
     const kind = is5h ? "session" : is7d ? "weekly" : "other";
-    const baseName = customAlias
-      ? customAlias
-      : includeAccountName && acct.label
-        ? `${provLabel} (${acct.label})`
-        : provLabel;
-    const core = `${baseName} · ${winShort}`.trim();
+    const core = `${baseName} · ${winShort}`.trim() + credits;
     const label = marker ? `${marker} ${core}` : core;
     const usedPercent =
       Number.isFinite(Number(w.usedPercent))
@@ -418,6 +446,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           marker,
           idPrefix: `${t3Id}:`,
           sortBy,
+          showCreditsInT3: extraProviders.showCreditsInT3,
         });
         if (extraWins.length === 0) return;
 
@@ -458,6 +487,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
             marker: sidebarMode === "all-mark-active" ? "○" : "",
             idPrefix: "ext:",
             sortBy,
+            showCreditsInT3: extraProviders.showCreditsInT3,
           });
           if (extraWins.length > 0) {
             accounts.push({

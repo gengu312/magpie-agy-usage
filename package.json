@@ -1,6 +1,6 @@
 {
   "name": "magpie-agy-usage",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Lightweight, compliant Magpie sidebar page for viewing Antigravity (agy) quota usage across default CLI, T3 Code, and other ACP instances via official agy usage --json",
   "type": "module",
   "main": "index.js",

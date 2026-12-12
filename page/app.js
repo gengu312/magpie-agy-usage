@@ -17,6 +17,7 @@
       codexSource: "magpie",
       enabledProviders: [],
       forwardToOtherChats: false,
+      showCreditsInT3: false,
       forwardTargets: [],
     },
     extraAccounts: [],
@@ -922,6 +923,7 @@
   }
 
   async function saveExtraProviders(patch) {
+    const previous = state.extraProviders;
     state.extraProviders = {
       ...state.extraProviders,
       ...patch,
@@ -932,11 +934,13 @@
       await apiFetch("settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ extraProviders: state.extraProviders }),
+        body: JSON.stringify({ extraProviders: patch }),
       });
       await loadCached(0, { discoverExtra: state.settingsOpen || state.extraProviders.enabled });
-    } catch {
-      // best-effort persistence
+    } catch (error) {
+      state.extraProviders = previous;
+      state.error = error.message;
+      render();
     }
   }
 
@@ -1102,24 +1106,118 @@
       }
       controls.append(provRow);
 
-      // Cross-chat forwarding toggle
-      const fwdWrap = document.createElement("label");
-      fwdWrap.className = "settings-toggle";
-      const fwdChk = document.createElement("input");
-      fwdChk.type = "checkbox";
-      fwdChk.checked = Boolean(ep.forwardToOtherChats);
-      fwdChk.addEventListener("change", () => {
-        saveExtraProviders({ forwardToOtherChats: fwdChk.checked });
-      });
-      const fwdTxt = document.createElement("span");
-      fwdTxt.textContent = t.forwardOtherChats;
-      fwdWrap.append(fwdChk, fwdTxt);
-      controls.append(fwdWrap);
+      for (const [key, label] of [
+        ["forwardToOtherChats", t.forwardOtherChats],
+        ["showCreditsInT3", t.showCreditsInT3],
+      ]) {
+        const wrap = document.createElement("label");
+        wrap.className = "settings-toggle";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = key;
+        input.checked = Boolean(ep[key]);
+        input.addEventListener("change", () => saveExtraProviders({ [key]: input.checked }));
+        wrap.append(input, label);
+        controls.append(wrap);
+      }
 
       extraBlock.append(controls);
     }
 
     panel.replaceChildren(namesBlock, extraBlock);
+  }
+
+  const expandedAccounts = new Set();
+
+  function usageLine(parent, label, value) {
+    const row = document.createElement("div");
+    row.className = "usage-line";
+    const number = document.createElement("strong");
+    number.textContent = value;
+    row.append(label, number);
+    parent.append(row);
+  }
+
+  async function renderHistory(container, accountId, t) {
+    container.textContent = t.trend + "…";
+    try {
+      const { lines, autoReset } = await apiFetch(`history?id=${encodeURIComponent(accountId)}`);
+      const end = Date.now();
+      const span = 7 * 86400000;
+      container.textContent = t.trend;
+      for (const line of lines) {
+        const points = line.points.filter((point) => Date.parse(point.at) >= end - span);
+        if (!points.length) continue;
+        const first = points[0];
+        const last = points.at(-1);
+        usageLine(container, line.name, first === last ? `${last.left}%` : `${first.left}% → ${last.left}%`);
+        if (points.length < 2) continue;
+        const chart = document.createElement("canvas");
+        chart.width = 640;
+        chart.height = 68;
+        chart.setAttribute("aria-hidden", "true");
+        container.append(chart);
+        const context = chart.getContext("2d");
+        context.strokeStyle = getComputedStyle(container).color;
+        context.lineWidth = 3;
+        context.lineJoin = "round";
+        for (const point of points) {
+          const x = chart.width * (1 - (end - Date.parse(point.at)) / span);
+          context.lineTo(x, 2 + 0.64 * (100 - point.left));
+        }
+        context.stroke();
+      }
+      if (!container.childElementCount) container.textContent = t.noHistory;
+      if (t.resetModes[autoReset]) usageLine(container, t.autoReset, t.resetModes[autoReset]);
+    } catch {
+      container.textContent = t.historyError;
+    }
+  }
+
+  function appendUsageDetails(card, acct, t) {
+    const details = document.createElement("details");
+    details.className = "usage-details";
+    const summary = document.createElement("summary");
+    summary.textContent = t.details;
+    details.append(summary);
+    const date = (iso) => new Date(iso).toLocaleString(state.lang, {
+      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+    if (V.isValidResetTime(acct.lastServedAt)) usageLine(details, t.lastServed, date(acct.lastServedAt));
+    if (V.isValidResetTime(acct.until)) {
+      usageLine(details, t.expires, `${date(acct.until)} · ${V.formatCountdown(acct.until)}`);
+    }
+    const expiries = acct.resets?.each?.map((item) => item.until).filter(V.isValidResetTime) || [];
+    if (!expiries.length && V.isValidResetTime(acct.resets?.until)) expiries.push(acct.resets.until);
+    for (const expiry of expiries) usageLine(details, t.resetExpiry, date(expiry));
+    if (Number.isFinite(acct.resetsUsed)) usageLine(details, t.resetsUsed, acct.resetsUsed);
+    const backed = acct.windows.filter((item) => item.credits);
+    if (backed.length) usageLine(details, t.creditWindow, backed.map((item) => item.name).join(" · "));
+    for (const item of acct.windows) {
+      const usage = item.holds?.routed || item.holds;
+      if (!usage) continue;
+      const section = document.createElement("section");
+      section.textContent = item.holds.routed ? `${item.name} · Magpie` : item.name;
+      for (const [label, value] of [["Token", usage.tokens], [t.calls, usage.calls], [t.cacheRead, usage.cacheRead]]) {
+        if (Number.isFinite(value)) usageLine(section, label, value.toLocaleString(state.lang));
+      }
+      if (Number.isFinite(usage.cost)) usageLine(section, t.cost, `$${usage.cost.toFixed(4)}`);
+      if (section.childElementCount) details.append(section);
+    }
+    const history = document.createElement("section");
+    if (acct.source === "magpie") details.append(history);
+    if (details.childElementCount === 1) return;
+    details.addEventListener("toggle", () => {
+      if (!details.isConnected) return;
+      if (!details.open) {
+        expandedAccounts.delete(acct.id);
+        return;
+      }
+      expandedAccounts.add(acct.id);
+      if (history.isConnected) renderHistory(history, acct.id, t);
+    });
+    details.open = expandedAccounts.has(acct.id);
+    card.append(details);
   }
 
   function renderExtraSection() {
@@ -1188,8 +1286,8 @@
       srcBadge.textContent = acct.source === "local" ? t.sourceLocal : t.sourceMagpie;
 
       const statusBadge = document.createElement("span");
-      statusBadge.className = "badge ok";
-      statusBadge.textContent = t.statusOk;
+      statusBadge.className = acct.readError ? "badge error" : "badge ok";
+      statusBadge.textContent = acct.readError ? t.stale : acct.last ? t.lastServed : t.statusOk;
 
       titleRow.append(title, srcBadge, statusBadge);
 
@@ -1203,7 +1301,10 @@
       if (acct.plan && !metaParts.some((p) => p.toLowerCase().includes(acct.plan.toLowerCase()))) {
         metaParts.push(acct.plan);
       }
-      const updatedStr = V.formatUpdatedTime(acct.asOf, state.lang);
+      if (V.isValidResetTime(acct.until)) {
+        metaParts.push(`${t.expires} ${new Date(acct.until).toLocaleDateString(state.lang, { month: "short", day: "numeric" })}`);
+      }
+      const updatedStr = V.formatUpdatedTime(acct.asOf || acct.readAt, state.lang);
       metaParts.push(updatedStr.replace(/^(上次更新|Updated)\s*/i, ""));
       meta.textContent = metaParts.join(" · ");
       meta.title = meta.textContent;
@@ -1295,7 +1396,15 @@
       gTitle.className = "group-title";
       gTitle.textContent = provDisplay;
       gHead.append(gTitle);
+      if (Number.isFinite(acct.resets?.count)) usageLine(gHead, t.resets, acct.resets.count);
       groupEl.append(gHead);
+      if (acct.balance) {
+        const credits = /^([\d,]+(?:\.\d+)?)\s+credits?$/i.exec(acct.balance);
+        const value = credits
+          ? credits[1].replace(/^\d+/, (digits) => BigInt(digits).toLocaleString(state.lang))
+          : acct.balance;
+        usageLine(groupEl, credits ? t.credits : t.balance, value);
+      }
 
       const bucketsEl = document.createElement("div");
       bucketsEl.className = "buckets";
@@ -1354,9 +1463,10 @@
         bucketsEl.append(bEl);
       }
 
-      groupEl.append(bucketsEl);
+      if (bucketsEl.childElementCount) groupEl.append(bucketsEl);
       groupsEl.append(groupEl);
       card.append(groupsEl);
+      appendUsageDetails(card, acct, t);
       grid.append(card);
     }
 
@@ -1528,6 +1638,7 @@
             ? [...res.extraProviders.enabledProviders]
             : [],
           forwardToOtherChats: Boolean(res.extraProviders.forwardToOtherChats),
+          showCreditsInT3: res.extraProviders.showCreditsInT3 === true,
           forwardTargets: Array.isArray(res.extraProviders.forwardTargets)
             ? [...res.extraProviders.forwardTargets]
             : [],

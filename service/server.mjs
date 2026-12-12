@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverInstances, resolveAgyBinary } from "./discovery.mjs";
+import { fetchMagpieQuotaHistory, readAutoReset } from "./history.mjs";
 import { loadExtraProviderAccounts } from "./providers.mjs";
 import { DEFAULT_COOLDOWN_MS, QuotaStore } from "./ratelimit.mjs";
 import {
@@ -314,6 +315,38 @@ export function createApp(options = {}) {
         },
         API_CORS_HEADERS,
       );
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/history") {
+      const ids = url.searchParams.getAll("id");
+      if (ids.length !== 1 || !ids[0].trim()) {
+        sendJson(res, 400, { ok: false, error: "Expected one account id" }, API_CORS_HEADERS);
+        return;
+      }
+
+      try {
+        const id = ids[0];
+        const accounts = id.startsWith("magpie:") ? await getExtraAccounts() : [];
+        const account = accounts.find((entry) => entry?.id === id && entry.source === "magpie");
+        const { enabled, enabledProviders } = store.extraProviders;
+        if (
+          !enabled ||
+          !account ||
+          store.hidden.includes(id) ||
+          (enabledProviders.length > 0 && !enabledProviders.includes(account.provider))
+        ) {
+          sendJson(res, 404, { ok: false, error: "Unknown Magpie account" }, API_CORS_HEADERS);
+          return;
+        }
+        const [lines, autoReset] = await Promise.all([
+          fetchMagpieQuotaHistory(account, { magpieUrl: options.magpieUrl }),
+          readAutoReset(account, options.magpieUrl),
+        ]);
+        sendJson(res, 200, { ok: true, lines, autoReset }, API_CORS_HEADERS);
+      } catch {
+        sendJson(res, 502, { ok: false, error: "Could not load Magpie quota history" }, API_CORS_HEADERS);
+      }
       return;
     }
 

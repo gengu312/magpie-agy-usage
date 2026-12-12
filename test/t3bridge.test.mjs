@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   buildT3QuotaResponse,
+  normalizeExtraProviders,
   readT3WireStatus,
   T3_SOURCE_KEY,
   unwireT3CodeSource,
@@ -332,4 +333,79 @@ test("buildT3QuotaResponse defaults to clean per-instance, honors custom groupLa
   const codexChatAcct = fwdRes.accounts.find((a) => a.providerInstanceId === "magpie-codex");
   assert.ok(codexChatAcct);
   assert.equal(codexChatAcct.windows[0].label, "● Codex主力 · 5h");
+});
+
+test("showCreditsInT3 is disabled by default and requires a boolean opt-in", () => {
+  assert.equal(normalizeExtraProviders(null).showCreditsInT3, false);
+  assert.equal(normalizeExtraProviders({ showCreditsInT3: "true" }).showCreditsInT3, false);
+  assert.equal(normalizeExtraProviders({ showCreditsInT3: true }).showCreditsInT3, true);
+});
+
+test("T3 credit labels preserve aliases, active markers, and window IDs across layouts and chats", () => {
+  const options = {
+    hidden: ["default"],
+    aliases: { "magpie:codex:alice": "Codex主力" },
+    extraProviders: { enabled: true, forwardToOtherChats: true, forwardTargets: ["antigravity"] },
+    extraAccounts: [{
+      id: "magpie:codex:alice",
+      provider: "codex",
+      balance: "43277.67 credits",
+      windows: [{ window: "5h", usedPercent: 10 }, { window: "weekly", usedPercent: 20 }],
+    }],
+    t3Instances: [
+      { id: "antigravity", provider: "antigravity", displayName: "Antigravity" },
+      { id: "magpie-codex", provider: "codex", displayName: "Magpie · Codex" },
+      { id: "magpie-claude", provider: "claude", displayName: "Magpie · Claude" },
+    ],
+  };
+
+  for (const sidebarMode of ["all-mark-active", "others-only", "per-instance"]) {
+    const enabled = buildT3QuotaResponse(sampleSnapshot, {
+      ...options,
+      sidebarMode,
+      extraProviders: { ...options.extraProviders, showCreditsInT3: true },
+    });
+    const disabled = buildT3QuotaResponse(sampleSnapshot, { ...options, sidebarMode });
+
+    for (const [instanceId, circle] of [["magpie-codex", "● "], ["antigravity", "○ "]]) {
+      const windowsFor = (response) => response.accounts
+        .find((a) => a.providerInstanceId === instanceId)
+        .windows.filter((w) => w.id.includes(":magpie:codex:alice:"));
+      const marker = sidebarMode === "all-mark-active" ? circle : "";
+      const baseline = windowsFor(disabled);
+      assert.deepEqual(baseline.map((w) => w.label), [
+        `${marker}Codex主力 · 5h`,
+        `${marker}Codex主力 · 7d`,
+      ]);
+      assert.deepEqual(windowsFor(enabled), baseline.map((w) => ({
+        ...w,
+        label: `${w.label} · 43.3k cr`,
+      })));
+    }
+    assert.ok(!enabled.accounts.some((a) => a.providerInstanceId === "magpie-claude"));
+  }
+});
+
+test("standalone T3 credit labels distinguish zero, missing and invalid balances, and other providers", () => {
+  const windows = [{ window: "5h", usedPercent: 10 }];
+  const extraAccounts = [
+    { id: "codex:empty", provider: "codex", label: "Empty", balance: " 0.00 credits ", windows },
+    { id: "codex:small", provider: "codex", label: "Small", balance: "0.01 credits", windows },
+    { id: "codex:local", provider: "codex", label: "Local", windows },
+    { id: "codex:invalid", provider: "codex", label: "Invalid", balance: "unknown credits", windows },
+    { id: "claude", provider: "claude", balance: "50 credits", windows },
+  ];
+  const response = buildT3QuotaResponse([], {
+    sidebarMode: "all-mark-active",
+    extraProviders: { enabled: true, showCreditsInT3: true },
+    extraAccounts,
+  });
+
+  assert.deepEqual(response.accounts.map((a) => a.windows[0].label), [
+    "○ Codex (Empty) · 5h · 0 cr",
+    "○ Codex (Small) · 5h · 0.01 cr",
+    "○ Codex (Local) · 5h",
+    "○ Codex (Invalid) · 5h",
+    "○ Claude · 5h",
+  ]);
 });
