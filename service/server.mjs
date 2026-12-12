@@ -218,6 +218,25 @@ export function createApp(options = {}) {
 
   const API_CORS_HEADERS = { "Access-Control-Allow-Origin": "*" };
 
+  async function t3Snapshot() {
+    const instances = getInstances();
+    const snapshot = store.snapshot(instances);
+    const extraAccounts = await getExtraAccounts();
+    const t3Instances = readEnabledT3Instances(resolvedT3Path);
+    const payload = buildT3QuotaResponse(snapshot, {
+      hidden: store.hidden,
+      aliases: store.aliases,
+      groupLabels: store.groupLabels,
+      sidebarMode: store.t3.sidebarMode,
+      sortBy: store.t3.sortBy,
+      instanceFilters: store.t3.instanceFilters,
+      extraProviders: store.extraProviders,
+      extraAccounts,
+      t3Instances,
+    });
+    return { payload, t3Instances };
+  }
+
   const requestHandler = async (req, res) => {
     const activePort = getPort();
     if (activePort && !isAllowedLoopbackHost(req.headers.host, activePort)) {
@@ -260,21 +279,7 @@ export function createApp(options = {}) {
         sendJson(res, 401, { error: "Unauthorized: invalid management key" });
         return;
       }
-      const instances = getInstances();
-      const snapshot = store.snapshot(instances);
-      const extraAccounts = await getExtraAccounts();
-      const t3Instances = readEnabledT3Instances(resolvedT3Path);
-      const payload = buildT3QuotaResponse(snapshot, {
-        hidden: store.hidden,
-        aliases: store.aliases,
-        groupLabels: store.groupLabels,
-        sidebarMode: store.t3.sidebarMode,
-        sortBy: store.t3.sortBy,
-        instanceFilters: store.t3.instanceFilters,
-        extraProviders: store.extraProviders,
-        extraAccounts,
-        t3Instances,
-      });
+      const { payload } = await t3Snapshot();
       const revision = url.searchParams.get("refresh");
       if (pendingRefresh && revision === pendingRefresh.revision) {
         res.once("finish", () => {
@@ -398,6 +403,16 @@ export function createApp(options = {}) {
       } catch {
         sendJson(res, 502, { ok: false, error: "Could not load Magpie quota history" }, API_CORS_HEADERS);
       }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/t3/preview") {
+      const { payload, t3Instances } = await t3Snapshot();
+      const targets = t3Instances.map(({ id, displayName, provider }) => ({
+        id, displayName, provider,
+        windows: payload.accounts.filter(a => a.providerInstanceId === id).flatMap(a => a.windows),
+      }));
+      sendJson(res, 200, { targets }, API_CORS_HEADERS);
       return;
     }
 

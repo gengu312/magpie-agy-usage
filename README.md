@@ -26,6 +26,8 @@ Settings include optional pace estimates, on-page low and recovery alerts, and T
 
 **Show remaining Codex credits in T3** is off by default. Enabling it adds a compact balance to existing Codex quota rows, including rows forwarded to other chats. Forwarding has its own switch.
 
+In **T3 → Sidebar preview & account routing**, select Codex or another destination to receive AGY quotas (off by default). Each visible account can follow global rules, stay in Magpie only, or appear exclusively in selected instances. Preview shows this plugin’s rows only. Use **Refresh T3** after saving to request an immediate reload.
+
 ## Supported Instances
 
 1. **Default local `agy` CLI** (`~/.gemini`)

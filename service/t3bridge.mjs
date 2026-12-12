@@ -27,6 +27,11 @@ export function normalizeGroupLabels(raw) {
   return out;
 }
 
+function targetIds(values) {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values.filter(id => typeof id === "string").map(id => id.trim()).filter(Boolean))];
+}
+
 export function normalizeExtraProviders(raw) {
   const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const enabled = obj.enabled === true;
@@ -34,10 +39,14 @@ export function normalizeExtraProviders(raw) {
   const enabledProviders = Array.isArray(obj.enabledProviders)
     ? [...new Set(obj.enabledProviders.map((p) => String(p || "").trim().toLowerCase()).filter(Boolean))]
     : [];
+  // Missing key follows global forwarding. An empty list means Magpie only.
+  const accountTargets = {};
+  for (const [id, targets] of Object.entries(obj.accountTargets || {})) {
+    if (!/^(default$|(?:t3|acp|magpie|local):)/.test(id) || !Array.isArray(targets)) continue;
+    accountTargets[id] = targetIds(targets);
+  }
   const forwardToOtherChats = obj.forwardToOtherChats === true;
-  const forwardTargets = Array.isArray(obj.forwardTargets)
-    ? [...new Set(obj.forwardTargets.map((id) => String(id || "").trim()).filter(Boolean))]
-    : [];
+  const forwardTargets = targetIds(obj.forwardTargets);
   return {
     enabled,
     codexSource,
@@ -53,6 +62,8 @@ export function normalizeExtraProviders(raw) {
     accountSort: ["remaining", "reset"].includes(obj.accountSort) ? obj.accountSort : "default",
     forwardToOtherChats,
     forwardTargets,
+    accountTargets,
+    agyTargets: targetIds(obj.agyTargets),
   };
 }
 
@@ -67,7 +78,7 @@ export function readEnabledT3Instances(settingsPath) {
       if (!cfg || typeof cfg !== "object" || cfg.enabled === false) continue;
       out.push({
         id,
-        provider: String(cfg.provider || "").trim().toLowerCase(),
+        provider: String(cfg.provider || cfg.driver || "").trim().toLowerCase(),
         displayName: String(cfg.displayName || id).trim() || id,
       });
     }
@@ -352,16 +363,19 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
   const accounts = [];
   const accountByT3Id = new Map();
 
+  const { accountTargets, agyTargets } = extraProviders;
+  const assignedTo = (inst, target) => accountTargets[inst.id]?.includes(target) ?? true;
   if ((sidebarMode === "all-mark-active" || sidebarMode === "others-only") && t3Targets.length > 0) {
     for (const { t3Id, ownerInst } of t3Targets) {
       const activeName = resolveDisplayName(ownerInst, aliases);
       const ordered =
         sidebarMode === "others-only"
-          ? visible.filter((i) => i.id !== ownerInst.id)
+          ? visible.filter((i) => i.id !== ownerInst.id || accountTargets[i.id]?.includes(t3Id))
           : visible;
       const windows = [];
 
       for (const inst of ordered) {
+        if (!assignedTo(inst, t3Id)) continue;
         const isCurrent = inst.id === ownerInst.id;
         const name = resolveDisplayName(inst, aliases);
         const prefix =
@@ -401,6 +415,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
       if (windows.length === 0) continue;
 
       const boundT3Id = inst.source === "t3" && inst.instanceId ? inst.instanceId : null;
+      if (!assignedTo(inst, boundT3Id)) continue;
       const acct = {
         id: `agy:${inst.id}`,
         label: name,
@@ -412,6 +427,22 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
         accountByT3Id.set(boundT3Id, acct);
       }
     }
+  }
+
+  function appendWindows(target, windows) {
+    if (!windows.length) return;
+    let account = accountByT3Id.get(target.id);
+    if (!account) {
+      account = {
+        id: `ext:${target.id}`,
+        label: target.displayName || target.id,
+        providerInstanceId: target.id,
+        windows: [],
+      };
+      accounts.push(account);
+      accountByT3Id.set(target.id, account);
+    }
+    account.windows.push(...windows);
   }
 
   // Optional extra providers (Codex, Claude, Grok, Kiro, etc.) & cross-chat forwarding
@@ -460,20 +491,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           showCreditsInT3: extraProviders.showCreditsInT3,
           showResetsInT3: extraProviders.showResetsInT3,
         });
-        if (extraWins.length === 0) return;
-
-        let targetAcct = accountByT3Id.get(t3Id);
-        if (!targetAcct) {
-          targetAcct = {
-            id: `ext:${t3Id}`,
-            label: t3Inst.displayName || t3Id,
-            providerInstanceId: t3Id,
-            windows: [],
-          };
-          accounts.push(targetAcct);
-          accountByT3Id.set(t3Id, targetAcct);
-        }
-        targetAcct.windows.push(...extraWins);
+        appendWindows(t3Inst, extraWins);
       };
 
       for (const t3Inst of targetPool) {
@@ -482,7 +500,8 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           const shouldForward =
             extraProviders.forwardToOtherChats &&
             (forwardTargetSet.size === 0 || forwardTargetSet.has(t3Inst.id));
-          if (isMatch || shouldForward) {
+          const selected = extraProviders.accountTargets[extra.id];
+          if (selected ? selected.includes(t3Inst.id) : isMatch || shouldForward) {
             attachExtraToT3(t3Inst, extra, isMatch);
           }
         }
@@ -491,6 +510,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
       // If no T3 instance matched at all (e.g. standalone), still emit unbound extra accounts
       if (targetPool.length === 0) {
         for (const extra of activeExtras) {
+          if (extraProviders.accountTargets[extra.id]) continue;
           const includeAccountName = (countByProvider.get(extra.provider) || 0) > 1;
           const extraWins = buildWindowsForExtraAccount(extra, {
             groupLabels,
@@ -511,6 +531,27 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           }
         }
       }
+    }
+  }
+
+  // Append forwarded AGY rows after the destination's own quotas. Native AGY
+  // conversations already handled above must never receive the same rows twice.
+  for (const target of t3Instances) {
+    const native = seenT3Ids.has(target.id) || target.provider === "antigravity";
+    for (const inst of visible) {
+      const selected = accountTargets[inst.id];
+      const requested = selected ? selected.includes(target.id) : !native && agyTargets.includes(target.id);
+      if (!requested) continue;
+      if (seenT3Ids.has(target.id) && sidebarMode !== "per-instance") continue;
+      if (inst.source === "t3" && target.id === inst.instanceId) continue;
+      const name = resolveDisplayName(inst, aliases);
+      appendWindows(target, buildWindowsForInstance(inst, {
+        filter: filters[inst.id],
+        prefix: sidebarMode === "all-mark-active" ? `○ ${name}` : name,
+        idPrefix: `${target.id}:${inst.id}:`,
+        sortBy,
+        groupLabels,
+      }));
     }
   }
 

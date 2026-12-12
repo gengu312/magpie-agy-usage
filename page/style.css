@@ -1142,3 +1142,24 @@ h1 {
 .account-refresh.cooling { font-size: 10px; font-variant-numeric: tabular-nums; }
 .extra-section .card[hidden] { display: none; }
 .extra-head .account-search { width: 125px; flex: 0 1 125px; }
+
+.preview-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+.preview-body .account-sort, .preview-body .filter-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.preview-rows {
+  max-height: 190px;
+  overflow: auto;
+  background: var(--card);
+  border-radius: 8px;
+  padding: 6px 10px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.preview-rows strong { flex-shrink: 0; }

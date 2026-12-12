@@ -446,3 +446,47 @@ test('T3 reset count and low quota markers are opt-in and keep window IDs', () =
   assert.ok(after.every(w => w.label.includes('↻ 2')));
   assert.deepEqual(after.map(w => w.label.includes('⚠')), [false, true]);
 });
+
+test('per-account T3 targets override automatic matches and forwarding without exposing hidden accounts', () => {
+  const extraAccounts = ['a', 'b', 'c'].map(label => ({
+    id: `magpie:codex:${label}`, provider: 'codex', label,
+    windows: [{ window: 'weekly', remainingFraction: 0.6 }],
+  }));
+  const selected = { 'magpie:codex:a': ['pi', 'pi'], 'magpie:codex:b': [] };
+  const build = (accountTargets, t3Instances, hidden = []) => buildT3QuotaResponse([], {
+    extraAccounts, t3Instances, hidden,
+    extraProviders: { enabled: true, forwardToOtherChats: true, accountTargets },
+  }).accounts;
+  const instances = [{ id: 'codex' }, { id: 'pi' }, { id: 'antigravity' }];
+  const accounts = build(selected, instances);
+  assert.deepEqual(accounts.map(a => a.windows.length), [1, 2, 1]);
+  assert.equal(accounts[1].windows[0].label, 'Codex (a) · 7d');
+  assert.deepEqual(build(selected, instances, ['magpie:codex:a']).map(a => a.windows.length), [1, 1, 1]);
+  assert.deepEqual(build(selected, []).map(a => a.id), ['ext:magpie:codex:c']);
+  assert.deepEqual(build({}, instances).map(a => a.windows.length), [3, 3, 3]);
+});
+
+test('AGY forwarding is opt-in, scoped, and independent of extra provider monitoring', () => {
+  const t3Instances = [
+    { id: 'antigravity', provider: 'antigravity' },
+    { id: 'work', provider: 'codex' },
+    { id: 'pi', provider: 'pi' },
+  ];
+  for (const sidebarMode of ['per-instance', 'all-mark-active', 'others-only']) {
+    const build = (extraProviders) => buildT3QuotaResponse(sampleSnapshot, {
+      t3Instances, sidebarMode, hidden: ['default'], extraProviders,
+      instanceFilters: { 't3:antigravity': { win7d: false } },
+    }).accounts;
+    const original = build({});
+    assert.ok(!original.some(a => a.providerInstanceId === 'work'));
+    const forwarded = build({ agyTargets: ['work', 'work', 'antigravity'] });
+    assert.deepEqual(forwarded.slice(0, -1), original);
+    assert.equal(forwarded.at(-1).providerInstanceId, 'work');
+    const overrides = build({ agyTargets: ['work'], accountTargets: {
+      't3:antigravity': ['pi'], [sampleSnapshot[1].id]: [],
+    } });
+    assert.deepEqual(overrides.map(a => a.providerInstanceId), ['pi']);
+    assert.equal(overrides[0].windows.length, 2);
+    assert.ok(overrides[0].windows.every(w => w.kind === 'session'));
+  }
+});

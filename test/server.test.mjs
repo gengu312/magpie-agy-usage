@@ -369,3 +369,40 @@ test('extra-only refresh, failed loads and account actions through authenticated
   assert.equal((await api('account', inspect)).status, 409);
   assert.deepEqual(calls, ['cache', 'inspect', 'refresh', 'cache', 'live']);
 });
+
+test('sidebar preview follows the real T3 response, including persisted account choices', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-preview-'));
+  const t3SettingsPath = path.join(dir, 'settings.json');
+  fs.writeFileSync(t3SettingsPath, JSON.stringify({ providerInstances: {
+    work: { driver: 'codex' }, pi: { driver: 'pi' }, old: { driver: 'codex', enabled: false },
+  } }));
+  const id = 'magpie:codex:test';
+  const svc = await startService({
+    port: 0, quiet: true, cacheFile: path.join(dir, 'cache.json'), t3SettingsPath,
+    discoverInstances: () => [],
+    loadExtraProviders: async () => [{ id, provider: 'codex', windows: [{ window: '5h', usedPercent: 42 }] }],
+  });
+  t.after(async () => {
+    await svc.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${svc.port}`;
+  const headers = { 'X-Agy-Token': svc.uiToken, 'Content-Type': 'application/json' };
+  const preview = `${base}/api/t3/preview`;
+  assert.equal((await fetch(preview)).status, 403);
+  for (const accountTargets of [{}, { [id]: ['pi'] }, { [id]: [] }]) {
+    const saved = await fetch(`${base}/api/settings`, {
+      method: 'POST', headers, body: JSON.stringify({ extraProviders: { enabled: true, accountTargets } }),
+    });
+    assert.equal(saved.status, 200);
+    const { targets } = await (await fetch(preview, { headers })).json();
+    const { accounts } = await (await fetch(`${base}/v1/t3/quotas`, {
+      headers: { Authorization: `Bearer ${svc.store.t3.managementKey}` },
+    })).json();
+    assert.deepEqual(targets.map(t => t.id), ['work', 'pi']);
+    assert.deepEqual(targets.filter(t => t.windows.length).map(t => t.id), accountTargets[id] || ['work']);
+    for (const target of targets) {
+      assert.deepEqual(target.windows, accounts.find(a => a.providerInstanceId === target.id)?.windows || []);
+    }
+  }
+});

@@ -20,6 +20,8 @@
       forwardToOtherChats: false,
       showCreditsInT3: false,
       forwardTargets: [],
+      accountTargets: {},
+      agyTargets: [],
     },
     extraAccounts: [],
     extraStatus: {},
@@ -1691,7 +1693,17 @@
       }
     });
 
-    panel.replaceChildren(head, hint, manual);
+    const accounts = visibleInstances().map(inst => ({
+      id: inst.id, provider: "AGY", label: V.instanceTitle(inst, state.lang),
+    }));
+    if (state.extraProviders.enabled) accounts.push(...visibleExtraAccounts());
+    const preview = Accounts.sidebarPreview(state, accounts,
+      async () => {
+        await flushGroupLabels();
+        await settingsWrite;
+        return apiFetch("t3/preview");
+      }, saveExtraProviders);
+    panel.replaceChildren(head, hint, preview, manual);
   }
 
   async function loadCached(retries = 0, opts = {}) {
@@ -1730,6 +1742,8 @@
           forwardToOtherChats: Boolean(res.extraProviders.forwardToOtherChats),
           showCreditsInT3: res.extraProviders.showCreditsInT3 === true,
           accountSort: res.extraProviders.accountSort,
+          accountTargets: res.extraProviders.accountTargets || {},
+          agyTargets: res.extraProviders.agyTargets || [],
           ...Object.fromEntries(Accounts.settings.map(([key]) => [key, res.extraProviders[key] === true])),
           forwardTargets: Array.isArray(res.extraProviders.forwardTargets)
             ? [...res.extraProviders.forwardTargets]
@@ -1863,7 +1877,7 @@
       // Backend handles scheduled agy CLI refreshes even when this tab is closed;
       // the UI simply polls cached snapshots every 30s while visible to stay in sync.
       autoTimer = setInterval(() => {
-        if (document.hidden || state.settingsOpen || state.editingIds.size || document.querySelector("dialog[open]")) return;
+        if (document.hidden || state.settingsOpen || state.editingIds.size || document.querySelector("dialog[open], .sidebar-preview[open]")) return;
         loadCached(0);
       }, 30_000);
     }

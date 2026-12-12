@@ -208,5 +208,125 @@
     }
     inspect();
   }
-  globalThis.QuotaAccounts = { settings, order, alerts, manage, button, addSearch };
+  const previewState = { open: false, account: '', target: '' };
+  function sidebarPreview(state, accounts, load, save) {
+    const cn = zh(state);
+    const details = element('details', '', 't3-manual sidebar-preview');
+    const summary = element('summary', cn ? '侧栏预览与账号分配' : 'Sidebar preview & account routing');
+    const body = element('div', '', 'preview-body');
+    details.append(summary, body);
+    details.open = previewState.open;
+    details.ontoggle = async () => {
+      if (!details.isConnected) return;
+      previewState.open = details.open;
+      if (!details.open) return;
+      body.textContent = cn ? '正在读取…' : 'Loading…';
+      let targets;
+      try {
+        ({ targets } = await load());
+      } catch {
+        body.textContent = cn ? '无法读取预览，请重新打开。' : 'Reopen to retry preview.';
+        return;
+      }
+      if (!details.isConnected || !details.open) return;
+      body.replaceChildren();
+      const masked = state.maskAccounts;
+      const targetName = target => masked
+        ? `${target.provider || 'T3'} ${targets.indexOf(target) + 1}` : target.displayName;
+      async function persist(patch) {
+        const controls = body.querySelectorAll('button, select');
+        for (const input of controls) input.disabled = true;
+        try {
+          await save(patch);
+        } finally {
+          for (const input of controls) input.disabled = false;
+        }
+      }
+      const destinations = targets.filter(t => t.provider !== 'antigravity');
+      if (destinations.length && accounts.some(a => a.provider === 'AGY')) {
+        const { agyTargets } = state.extraProviders;
+        const chips = element('div', '', 'filter-chips');
+        for (const target of destinations) {
+          const active = agyTargets.includes(target.id);
+          const control = button(targetName(target), () => {
+            const next = active ? agyTargets.filter(id => id !== target.id) : [...agyTargets, target.id];
+            previewState.target = target.id;
+            return persist({ agyTargets: next });
+          }, 'filter-chip');
+          control.setAttribute('aria-pressed', String(active));
+          chips.append(control);
+        }
+        body.append(element('span', cn ? '将 AGY 额度透传到' : 'Forward AGY quotas to'), chips);
+      }
+      function selection(label, entries, key, update) {
+        const row = element('label', label, 'settings-inline-row');
+        const select = element('select', '', 'account-sort');
+        entries.forEach(([id, name]) => select.add(new Option(name, id)));
+        if (entries.some(([id]) => id === previewState[key])) select.value = previewState[key];
+        select.onchange = () => {
+          previewState[key] = select.value;
+          update(select.value);
+        };
+        row.append(select);
+        body.append(row);
+        select.onchange();
+      }
+      if (accounts.length) {
+        const choices = element('div', '', 'filter-chips');
+        const names = accounts.map((a, i) => {
+          if (masked) return [a.id, `${a.provider} ${i + 1}`];
+          const name = state.aliases[a.id] || a.label || a.provider;
+          return [a.id, name.toLowerCase().startsWith(a.provider.toLowerCase()) ? name : `${a.provider} · ${name}`];
+        });
+        selection(cn ? '账号' : 'Account', names, 'account', id => {
+          const overrides = state.extraProviders.accountTargets;
+          const selected = overrides[id];
+          function chip(text, active, value) {
+            const control = button(text, async () => {
+              if (active && (value === undefined || selected?.length === 0)) return;
+              const next = { ...overrides };
+              if (value === undefined) delete next[id];
+              else next[id] = value;
+              await persist({ accountTargets: next });
+            }, 'filter-chip');
+            control.setAttribute('aria-pressed', String(active));
+            choices.append(control);
+          }
+          choices.replaceChildren();
+          chip(cn ? '跟随全局' : 'Use global rules', !selected, undefined);
+          chip(cn ? '仅 Magpie' : 'Magpie only', selected?.length === 0, []);
+          for (const target of targets) {
+            const on = Boolean(selected?.includes(target.id));
+            const next = on ? selected.filter(t => t !== target.id) : [...(selected || []), target.id];
+            chip(targetName(target), on, next);
+          }
+          const missing = selected?.filter(id => !targets.some(t => t.id === id)) || [];
+          for (const id of missing) {
+            chip(`${masked ? '•••' : id} (${cn ? '未启用' : 'inactive'})`, true, selected.filter(t => t !== id));
+          }
+        });
+        body.append(choices, element('span', cn ? '可多选。指定后只在所选实例显示，取代全局规则。' : 'Select one or more instances to override forwarding for this account.'));
+      }
+      if (!targets.length) {
+        body.append(element('span', cn ? '未检测到启用的 T3 实例' : 'No enabled T3 instances'));
+        return;
+      }
+      const rows = element('div', '', 'preview-rows');
+      selection(cn ? '本插件输出' : 'Plugin output', targets.map(t => [t.id, `${targetName(t)} (${t.windows.length})`]), 'target', id => {
+        const { windows } = targets.find(target => target.id === id);
+        rows.replaceChildren();
+        if (!windows.length) rows.textContent = cn ? '此实例没有额度行' : 'No quota rows for this instance';
+        windows.forEach((w, i) => {
+          const label = masked ? `${cn ? '额度' : 'Quota'} ${i + 1}` : w.label;
+          const row = element('div', label, 'usage-line');
+          row.append(element('strong', V.formatPercent((100 - w.usedPercent) / 100)));
+          rows.append(row);
+        });
+      });
+      body.append(rows);
+    };
+    return details;
+  }
+
+  globalThis.QuotaAccounts = { settings, order, alerts, manage, button, addSearch, sidebarPreview };
 })();
