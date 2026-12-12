@@ -233,6 +233,28 @@ test("HTTP service blocks cross-origin, DNS rebinding, non-JSON POSTs, and never
     assert.equal(okWire.headers["access-control-allow-origin"], "*");
     const wiredSettings = JSON.parse(fs.readFileSync(t3SettingsPath, "utf8"));
     assert.ok(wiredSettings.usageLimitSources["magpie-agy-usage"]);
+
+    const refresh = rawRequest({
+      method: "POST",
+      reqPath: "/api/t3/refresh",
+      headers: { Host: ownHost, Origin: "null", "Content-Type": "application/json", "X-Agy-Token": svc.uiToken },
+      body: "{}",
+    });
+    let source;
+    for (let i = 0; i < 100; i++) {
+      const settings = JSON.parse(fs.readFileSync(t3SettingsPath, "utf8"));
+      source = new URL(settings.usageLimitSources["magpie-agy-usage"].url);
+      if (source.searchParams.has("refresh")) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(source.searchParams.has("refresh"));
+    const read = await rawRequest({
+      reqPath: source.pathname + source.search,
+      headers: { Host: ownHost, Authorization: `Bearer ${svc.store.t3.managementKey}` },
+    });
+    assert.equal(read.status, 200);
+    assert.deepEqual(JSON.parse((await refresh).text), { ok: true, received: true });
+    assert.equal(agyRuns, 0);
   } finally {
     await svc.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

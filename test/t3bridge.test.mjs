@@ -7,6 +7,7 @@ import {
   buildT3QuotaResponse,
   normalizeExtraProviders,
   readT3WireStatus,
+  refreshT3CodeSource,
   T3_SOURCE_KEY,
   unwireT3CodeSource,
   wireT3CodeSource,
@@ -214,6 +215,13 @@ test("wireT3CodeSource and unwireT3CodeSource preserve existing settings and man
   assert.equal(saved.usageLimitSources[T3_SOURCE_KEY].kind, "http");
   assert.equal(saved.usageLimitSources[T3_SOURCE_KEY].url, "http://127.0.0.1:37412/v1/t3/quotas");
 
+  const first = refreshT3CodeSource({ settingsPath, port: 37412 });
+  const second = refreshT3CodeSource({ settingsPath, port: 37412 });
+  assert.notEqual(first, second);
+  saved.usageLimitSources[T3_SOURCE_KEY].url += `?refresh=${second}`;
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, "utf8")), saved);
+  assert.equal(readT3WireStatus({ settingsPath, port: 37412, managementKey: key }).inSync, true);
+
   const unwired = unwireT3CodeSource({ settingsPath });
   assert.equal(unwired.ok, true);
   const afterUnwire = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
@@ -221,6 +229,19 @@ test("wireT3CodeSource and unwireT3CodeSource preserve existing settings and man
   assert.ok(afterUnwire.usageLimitSources["other-source"]);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("refresh leaves disabled or unrelated T3 sources intact", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-refresh-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const settingsPath = path.join(dir, "settings.json");
+  const url = "http://127.0.0.1:37412/v1/t3/quotas";
+  for (const entry of [{ url, enabled: false }, { url: `${url}/other` }, { url: "https://example.org" }]) {
+    const original = JSON.stringify({ usageLimitSources: { [T3_SOURCE_KEY]: { kind: "http", ...entry } } });
+    fs.writeFileSync(settingsPath, original);
+    assert.throws(() => refreshT3CodeSource({ settingsPath, port: 37412 }));
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), original);
+  }
 });
 
 test("HTTP GET /v1/t3/quotas enforces Bearer auth and returns HttpQuotaResponse v1", async () => {

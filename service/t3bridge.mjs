@@ -504,6 +504,38 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
   return { version: 1, accounts };
 }
 
+function matchesSourceUrl(url, expected) {
+  return url === expected || (typeof url === "string" && url.startsWith(expected) &&
+    /^\?refresh=[a-f0-9]{16}$/.test(url.slice(expected.length)));
+}
+
+export function refreshT3CodeSource({ settingsPath, port }) {
+  const filename = resolveT3SettingsPath({ t3SettingsPath: settingsPath });
+  const original = fs.readFileSync(filename, "utf8");
+  const settings = JSON.parse(original);
+  const entry = settings?.usageLimitSources?.[T3_SOURCE_KEY];
+  const expected = `http://127.0.0.1:${port}${T3_QUOTAS_PATH}`;
+  if (entry?.kind !== "http" || entry.enabled === false || !matchesSourceUrl(entry.url, expected)) {
+    throw new Error("AGY Quota is not connected to this service");
+  }
+  const revision = crypto.randomBytes(8).toString("hex");
+  entry.url = `${expected}?refresh=${revision}`;
+  const temp = `${filename}.magpie-agy-${revision}.tmp`;
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(settings, null, 2)}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (fs.readFileSync(filename, "utf8") !== original) throw new Error("T3 settings changed. Retry.");
+    fs.renameSync(temp, filename);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+  return revision;
+}
+
 export function readT3WireStatus({ settingsPath, port, managementKey } = {}) {
   const resolvedPath = resolveT3SettingsPath({ t3SettingsPath: settingsPath });
   const expectedUrl = `http://127.0.0.1:${port}${T3_QUOTAS_PATH}`;
@@ -534,7 +566,7 @@ export function readT3WireStatus({ settingsPath, port, managementKey } = {}) {
       };
     }
 
-    const urlMatches = entry.url === expectedUrl;
+    const urlMatches = matchesSourceUrl(entry.url, expectedUrl);
     const keyMatches =
       !managementKey ||
       entry.managementKey === managementKey ||

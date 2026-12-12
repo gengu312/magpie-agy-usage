@@ -13,6 +13,7 @@ import {
   isAuthorizedBearer,
   readEnabledT3Instances,
   readT3WireStatus,
+  refreshT3CodeSource,
   resolveT3SettingsPath,
   T3_QUOTAS_PATH,
   timingSafeEqualString,
@@ -164,6 +165,7 @@ export function createApp(options = {}) {
     });
   const t3SettingsPath = options.t3SettingsPath;
   const resolvedT3Path = resolveT3SettingsPath({ t3SettingsPath });
+  let pendingRefresh = null;
   const loadExtra = options.loadExtraProviders || loadExtraProviderAccounts;
   let extraCache = { at: 0, key: "", accounts: [] };
   const EXTRA_CACHE_TTL_MS = 3_000;
@@ -249,6 +251,12 @@ export function createApp(options = {}) {
         extraAccounts,
         t3Instances,
       });
+      const revision = url.searchParams.get("refresh");
+      if (pendingRefresh && revision === pendingRefresh.revision) {
+        res.once("finish", () => {
+          if (pendingRefresh?.revision === revision) pendingRefresh.resolve(true);
+        });
+      }
       sendJson(res, 200, payload);
       return;
     }
@@ -367,6 +375,28 @@ export function createApp(options = {}) {
         },
         API_CORS_HEADERS,
       );
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/t3/refresh") {
+      try {
+        if (!pendingRefresh) {
+          const revision = refreshT3CodeSource({ settingsPath: t3SettingsPath, port: activePort });
+          extraCache.at = 0;
+          let resolve;
+          const result = new Promise((done) => { resolve = done; });
+          const timer = setTimeout(() => resolve(false), 5000);
+          pendingRefresh = { revision, resolve, result };
+          result.then(() => {
+            clearTimeout(timer);
+            pendingRefresh = null;
+          });
+        }
+        const received = await pendingRefresh.result;
+        sendJson(res, 200, { ok: true, received }, API_CORS_HEADERS);
+      } catch {
+        sendJson(res, 409, { ok: false, error: "Could not refresh the connected T3 source" }, API_CORS_HEADERS);
+      }
       return;
     }
 

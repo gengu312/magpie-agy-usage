@@ -31,7 +31,6 @@
   const normalizedBase = String(base).replace(/\/+$/, "");
   const hash = encodeURIComponent(JSON.stringify(bootPayload));
   const targetUrl = `${normalizedBase}/ui/#boot=${hash}`;
-  const healthUrl = `${normalizedBase}/ui/icon.svg`;
   const bootEl = document.getElementById("boot");
   const isZh = String(bootPayload.lang || "").toLowerCase().startsWith("zh");
 
@@ -39,41 +38,6 @@
     bootEl.textContent = "正在连接 AGY 额度服务…";
   }
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  let isCrossOrigin = false;
-  try {
-    isCrossOrigin = new URL(healthUrl, location.href).origin !== location.origin;
-  } catch {
-    isCrossOrigin = true;
-  }
-  let healthy = false;
-  for (let attempt = 0; attempt < 15; attempt += 1) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1000);
-      const res = await fetch(healthUrl, {
-        cache: "no-store",
-        mode: isCrossOrigin ? "no-cors" : "same-origin",
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (isCrossOrigin || res.ok || res.status === 403) {
-        healthy = true;
-        break;
-      }
-    } catch {
-      // Service may still be taking over the port during a Magpie rolling restart.
-    }
-    await sleep(350);
-  }
-
-  if (healthy) {
-    location.replace(targetUrl);
-    return;
-  }
-
-  // Fallback: still attempt direct navigation in case fetch was blocked by CSP/sandbox.
-  location.replace(targetUrl);
   setTimeout(() => {
     if (!bootEl) return;
     bootEl.innerHTML = "";
@@ -88,5 +52,6 @@
       "margin-top:12px;padding:6px 14px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;font:inherit;";
     btn.onclick = () => location.reload();
     bootEl.append(msg, btn);
-  }, 1500);
+  }, 3000);
+  location.replace(targetUrl);
 })();

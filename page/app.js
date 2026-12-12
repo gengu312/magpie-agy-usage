@@ -28,6 +28,8 @@
       instanceFilters: {},
     },
     t3Status: null,
+    t3Refreshing: false,
+    t3Feedback: "",
     t3Manual: null,
     editingIds: new Set(),
     instances: [],
@@ -125,7 +127,19 @@
     }
   }
 
-  async function apiFetch(relPath, init = {}) {
+  let settingsWrite = Promise.resolve();
+  let settingsRevision = 0;
+
+  function apiFetch(relPath, init = {}) {
+    if (relPath !== "settings") return request(relPath, init);
+    settingsRevision++;
+    state.t3Feedback = "";
+    const save = () => request(relPath, init);
+    settingsWrite = settingsWrite.then(save, save);
+    return settingsWrite;
+  }
+
+  async function request(relPath, init) {
     const headers = new Headers(init.headers || {});
     if (UI_TOKEN) {
       headers.set("X-Agy-Token", UI_TOKEN);
@@ -290,6 +304,32 @@
       });
     } catch {
       // best-effort persistence
+    }
+  }
+
+  async function refreshT3() {
+    if (state.t3Refreshing) return;
+    const t = V.text(state.lang);
+    state.t3Refreshing = true;
+    state.t3Feedback = "";
+    renderT3Panel();
+    try {
+      await flushGroupLabels();
+      await settingsWrite;
+      const revision = settingsRevision;
+      const result = await apiFetch("t3/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (revision === settingsRevision) {
+        state.t3Feedback = result.received ? t.t3Received : t.t3Waiting;
+      }
+    } catch (error) {
+      state.t3Feedback = `${t.t3RefreshFailed} ${error.message}`;
+    } finally {
+      state.t3Refreshing = false;
+      renderT3Panel();
     }
   }
 
@@ -900,6 +940,24 @@
   }
 
   let groupLabelTimer = null;
+  let pendingLabels = {};
+  async function flushGroupLabels() {
+    clearTimeout(groupLabelTimer);
+    if (!Object.keys(pendingLabels).length) return;
+    const groupLabels = pendingLabels;
+    pendingLabels = {};
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ groupLabels }),
+      });
+    } catch (error) {
+      pendingLabels = { ...groupLabels, ...pendingLabels };
+      throw error;
+    }
+  }
+
   function saveGroupLabel(key, value) {
     const clean = String(value || "").trim().slice(0, 32);
     if (clean) {
@@ -907,17 +965,15 @@
     } else {
       delete state.groupLabels[key];
     }
+    pendingLabels[key] = clean;
     clearTimeout(groupLabelTimer);
     groupLabelTimer = setTimeout(async () => {
       try {
-        await apiFetch("settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ groupLabels: { [key]: clean } }),
-        });
+        await flushGroupLabels();
+        if (!document.activeElement?.closest("#settingsPanel")) render();
+      } catch (error) {
+        state.error = error.message;
         render();
-      } catch {
-        // best-effort persistence
       }
     }, 300);
   }
@@ -1396,15 +1452,15 @@
       gTitle.className = "group-title";
       gTitle.textContent = provDisplay;
       gHead.append(gTitle);
-      if (Number.isFinite(acct.resets?.count)) usageLine(gHead, t.resets, acct.resets.count);
-      groupEl.append(gHead);
       if (acct.balance) {
         const credits = /^([\d,]+(?:\.\d+)?)\s+credits?$/i.exec(acct.balance);
         const value = credits
           ? credits[1].replace(/^\d+/, (digits) => BigInt(digits).toLocaleString(state.lang))
           : acct.balance;
-        usageLine(groupEl, credits ? t.credits : t.balance, value);
+        usageLine(gHead, credits ? t.credits : t.balance, value);
       }
+      if (Number.isFinite(acct.resets?.count)) usageLine(gHead, t.resets, acct.resets.count);
+      groupEl.append(gHead);
 
       const bucketsEl = document.createElement("div");
       bucketsEl.className = "buckets";
@@ -1476,7 +1532,7 @@
   function renderT3Panel() {
     const panel = $("t3Panel");
     if (!panel) return;
-    if (!state.loaded || state.instances.length === 0) {
+    if (!state.loaded || (!state.instances.length && !state.extraProviders.enabled && !state.t3Status?.wired)) {
       panel.hidden = true;
       return;
     }
@@ -1539,15 +1595,27 @@
     wireBtn.type = "button";
     wireBtn.className = wired ? "btn small" : "btn small primary";
     wireBtn.textContent = wired ? t.t3UnwireBtn : t.t3WireBtn;
-    wireBtn.disabled = st?.settingsFound === false;
+    wireBtn.disabled = st?.settingsFound === false || state.t3Refreshing;
     wireBtn.addEventListener("click", () => (wired ? unwireT3() : wireT3()));
 
-    controls.append(modeSeg, sortSeg, wireBtn);
+    controls.append(modeSeg, sortSeg);
+    if (wired) {
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "btn small primary";
+      refresh.id = "refreshT3";
+      refresh.textContent = state.t3Refreshing ? t.refreshing : t.t3Refresh;
+      refresh.disabled = state.t3Refreshing;
+      refresh.addEventListener("click", refreshT3);
+      controls.append(refresh);
+    }
+    controls.append(wireBtn);
     head.append(titleWrap, controls);
 
     const hint = document.createElement("p");
     hint.className = "t3-hint";
-    hint.textContent = t.t3Hint;
+    hint.setAttribute("role", "status");
+    hint.textContent = wired && state.t3Feedback ? state.t3Feedback : t.t3Hint;
 
     const manual = document.createElement("details");
     manual.className = "t3-manual";
@@ -1608,8 +1676,11 @@
 
   async function loadCached(retries = 0, opts = {}) {
     try {
+      const revision = settingsRevision;
+      await settingsWrite.catch(() => {});
       const qs = opts.discoverExtra ? "?discoverExtra=1" : "";
       const res = await apiFetch(`usage${qs}`);
+      if (settingsRevision !== revision) return false;
       state.instances = res.instances || [];
       if (VALID_AUTO_MINUTES.has(Number(res.autoRefreshMinutes))) {
         state.autoRefreshMinutes = Number(res.autoRefreshMinutes);
@@ -1627,7 +1698,7 @@
       if (res.aliases && typeof res.aliases === "object") {
         state.aliases = { ...res.aliases };
       }
-      if (res.groupLabels && typeof res.groupLabels === "object") {
+      if (res.groupLabels && typeof res.groupLabels === "object" && !Object.keys(pendingLabels).length) {
         state.groupLabels = { ...res.groupLabels };
       }
       if (res.extraProviders && typeof res.extraProviders === "object") {
@@ -1788,7 +1859,8 @@
     $("maskToggle")?.addEventListener("click", toggleMaskAccounts);
     $("settingsToggle")?.addEventListener("click", async () => {
       state.settingsOpen = !state.settingsOpen;
-      renderSettingsPanel();
+      if (state.settingsOpen) renderSettingsPanel();
+      else render();
       if (state.settingsOpen && state.extraAccounts.length === 0) {
         await loadCached(0, { discoverExtra: true });
       }
