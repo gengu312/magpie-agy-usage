@@ -43,6 +43,14 @@ export function normalizeExtraProviders(raw) {
     codexSource,
     enabledProviders,
     showCreditsInT3: obj.showCreditsInT3 === true,
+    showResetsInT3: obj.showResetsInT3 === true,
+    showAlertsInT3: obj.showAlertsInT3 === true,
+    showPace: obj.showPace === true,
+    highlightBest: obj.highlightBest === true,
+    lowAlert: obj.lowAlert === true,
+    recoveryAlert: obj.recoveryAlert === true,
+    expiryAlert: obj.expiryAlert !== false,
+    accountSort: ["remaining", "reset"].includes(obj.accountSort) ? obj.accountSort : "default",
     forwardToOtherChats,
     forwardTargets,
   };
@@ -232,6 +240,7 @@ function buildWindowsForExtraAccount(
     idPrefix = "",
     sortBy = "by-window",
     showCreditsInT3 = false,
+    showResetsInT3 = false,
   },
 ) {
   const rawWindows = Array.isArray(acct?.windows) ? acct.windows : [];
@@ -244,6 +253,8 @@ function buildWindowsForExtraAccount(
     : includeAccountName && acct.label
       ? `${provLabel} (${acct.label})`
       : provLabel;
+  const count = acct.resets?.count;
+  const resets = showResetsInT3 && Number.isSafeInteger(count) && count >= 0 ? ` · ↻ ${count}` : "";
   const credits = showCreditsInT3 && provKey === "codex" ? formatCredits(acct.balance) : "";
   const windows = [];
 
@@ -254,7 +265,7 @@ function buildWindowsForExtraAccount(
     const is7d = w.window === "weekly";
     const winShort = is5h ? "5h" : is7d ? "7d" : String(w.name || w.window || "").trim();
     const kind = is5h ? "session" : is7d ? "weekly" : "other";
-    const core = `${baseName} · ${winShort}`.trim() + credits;
+    const core = `${baseName} · ${winShort}`.trim() + credits + resets;
     const label = marker ? `${marker} ${core}` : core;
     const usedPercent =
       Number.isFinite(Number(w.usedPercent))
@@ -447,6 +458,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
           idPrefix: `${t3Id}:`,
           sortBy,
           showCreditsInT3: extraProviders.showCreditsInT3,
+          showResetsInT3: extraProviders.showResetsInT3,
         });
         if (extraWins.length === 0) return;
 
@@ -488,6 +500,7 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
             idPrefix: "ext:",
             sortBy,
             showCreditsInT3: extraProviders.showCreditsInT3,
+            showResetsInT3: extraProviders.showResetsInT3,
           });
           if (extraWins.length > 0) {
             accounts.push({
@@ -501,6 +514,13 @@ export function buildT3QuotaResponse(instancesSnapshot, options = {}) {
     }
   }
 
+  if (extraProviders.showAlertsInT3) {
+    for (const account of accounts) {
+      for (const window of account.windows) {
+        if (window.usedPercent >= 80) window.label += " · ⚠";
+      }
+    }
+  }
   return { version: 1, accounts };
 }
 

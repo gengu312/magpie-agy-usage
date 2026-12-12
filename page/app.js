@@ -1,5 +1,6 @@
 (() => {
   const V = globalThis.AgyQuotaView;
+  const Accounts = globalThis.QuotaAccounts;
   const VALID_AUTO_MINUTES = new Set([0, 5, 15, 30, 60]);
   const VALID_VIEW_MODES = new Set(["cards", "list"]);
   const $ = (id) => document.getElementById(id);
@@ -21,6 +22,8 @@
       forwardTargets: [],
     },
     extraAccounts: [],
+    extraStatus: {},
+    refreshingExtra: false,
     settingsOpen: false,
     t3: {
       sidebarMode: "per-instance",
@@ -399,6 +402,17 @@
     return parts.join(" · ");
   }
 
+  function updateRefreshButtons(anyReady, t) {
+    const cd = V.remainingCooldownSeconds(state.extraStatus.nextAllowedAt);
+    const extraReady = state.extraProviders.enabled && !state.refreshingExtra && !cd;
+    $("refreshAll").disabled = state.refreshingExtra || (!anyReady && !extraReady);
+    const refresh = $("refreshExtra");
+    if (refresh) {
+      refresh.disabled = !extraReady;
+      refresh.textContent = state.refreshingExtra ? t.refreshing : cd ? t.cooldownFmt(cd) : t.refresh;
+    }
+  }
+
   function tickTimers() {
     const t = V.text(state.lang);
     const nowMs = Date.now();
@@ -407,7 +421,7 @@
     const anyReady = visible.some(
       (inst) => inst.exists && !inst.refreshing && V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs) === 0,
     );
-    $("refreshAll").disabled = !anyReady;
+    updateRefreshButtons(anyReady, t);
 
     for (const inst of visible) {
       const card = document.querySelector(`.card[data-inst-id="${CSS.escape(inst.id)}"]`);
@@ -443,6 +457,13 @@
 
     const extraSec = $("extraSection");
     if (extraSec && !extraSec.hidden) {
+      for (const button of extraSec.querySelectorAll(".account-refresh")) {
+        const remaining = Math.ceil((Number(button.dataset.after) - nowMs) / 1000);
+        const pending = pendingAccounts.has(button.closest(".card").dataset.instId);
+        button.disabled = pending || remaining > 0;
+        button.textContent = pending ? "…" : remaining > 0 ? `${remaining}s` : "↻";
+        button.classList.toggle("cooling", remaining > 0);
+      }
       extraSec.querySelectorAll("[data-reset-time]").forEach((el) => {
         const iso = el.dataset.resetTime;
         const cd = V.formatCountdown(iso, nowMs);
@@ -495,7 +516,7 @@
     const anyReady = visible.some(
       (inst) => inst.exists && !inst.refreshing && V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs) === 0,
     );
-    $("refreshAll").disabled = !anyReady;
+    updateRefreshButtons(anyReady, t);
 
     if (state.error) {
       $("notice").hidden = false;
@@ -504,7 +525,7 @@
       $("notice").hidden = true;
     }
 
-    if (state.loaded && visible.length === 0 && !state.error) {
+    if (state.loaded && visible.length === 0 && !state.error && !state.extraProviders.enabled) {
       $("empty").hidden = false;
       $("empty").textContent = hiddenList.length > 0 ? t.allHidden : t.noInstances;
     } else {
@@ -1165,6 +1186,7 @@
       for (const [key, label] of [
         ["forwardToOtherChats", t.forwardOtherChats],
         ["showCreditsInT3", t.showCreditsInT3],
+        ...Accounts.settings.map(([key, cn, en]) => [key, state.lang.startsWith("zh") ? cn : en]),
       ]) {
         const wrap = document.createElement("label");
         wrap.className = "settings-toggle";
@@ -1192,42 +1214,6 @@
     number.textContent = value;
     row.append(label, number);
     parent.append(row);
-  }
-
-  async function renderHistory(container, accountId, t) {
-    container.textContent = t.trend + "…";
-    try {
-      const { lines, autoReset } = await apiFetch(`history?id=${encodeURIComponent(accountId)}`);
-      const end = Date.now();
-      const span = 7 * 86400000;
-      container.textContent = t.trend;
-      for (const line of lines) {
-        const points = line.points.filter((point) => Date.parse(point.at) >= end - span);
-        if (!points.length) continue;
-        const first = points[0];
-        const last = points.at(-1);
-        usageLine(container, line.name, first === last ? `${last.left}%` : `${first.left}% → ${last.left}%`);
-        if (points.length < 2) continue;
-        const chart = document.createElement("canvas");
-        chart.width = 640;
-        chart.height = 68;
-        chart.setAttribute("aria-hidden", "true");
-        container.append(chart);
-        const context = chart.getContext("2d");
-        context.strokeStyle = getComputedStyle(container).color;
-        context.lineWidth = 3;
-        context.lineJoin = "round";
-        for (const point of points) {
-          const x = chart.width * (1 - (end - Date.parse(point.at)) / span);
-          context.lineTo(x, 2 + 0.64 * (100 - point.left));
-        }
-        context.stroke();
-      }
-      if (!container.childElementCount) container.textContent = t.noHistory;
-      if (t.resetModes[autoReset]) usageLine(container, t.autoReset, t.resetModes[autoReset]);
-    } catch {
-      container.textContent = t.historyError;
-    }
   }
 
   function appendUsageDetails(card, acct, t) {
@@ -1270,10 +1256,23 @@
         return;
       }
       expandedAccounts.add(acct.id);
-      if (history.isConnected) renderHistory(history, acct.id, t);
+      if (history.isConnected) {
+        globalThis.AgyInsights.render(history, acct, {
+          lang: state.lang,
+          showPace: state.extraProviders.showPace === true,
+          fetchHistory: (days) => apiFetch(`history?id=${encodeURIComponent(acct.id)}&days=${days}`),
+          usageLine, t,
+        });
+      }
     });
     details.open = expandedAccounts.has(acct.id);
     card.append(details);
+  }
+
+  function visibleExtraAccounts() {
+    const enabled = state.extraProviders.enabledProviders;
+    return state.extraAccounts.filter(a => !state.hidden.includes(a.id) &&
+      (!enabled.length || enabled.includes(a.provider)));
   }
 
   function renderExtraSection() {
@@ -1281,20 +1280,13 @@
     if (!sec) return;
     const ep = state.extraProviders;
     if (!ep.enabled) {
+      Accounts.alerts(state, visibleInstances(), []);
       sec.hidden = true;
       sec.replaceChildren();
       return;
     }
-    const enabledSet = new Set(ep.enabledProviders || []);
-    const hiddenSet = new Set(state.hidden);
-    const active = state.extraAccounts.filter(
-      (a) => a && !hiddenSet.has(a.id) && (enabledSet.size === 0 || enabledSet.has(a.provider)),
-    );
-    if (active.length === 0) {
-      sec.hidden = true;
-      sec.replaceChildren();
-      return;
-    }
+    const active = visibleExtraAccounts();
+    Accounts.alerts(state, visibleInstances(), active);
 
     sec.hidden = false;
     const t = V.text(state.lang);
@@ -1306,6 +1298,16 @@
     h.className = "extra-title";
     h.textContent = t.extraSectionTitle;
     head.append(h);
+    const best = Accounts.order(active, state, head, saveExtraProviders);
+    const refresh = Accounts.button(t.refresh, () => refreshAll("extra"));
+    refresh.id = "refreshExtra";
+    head.append(refresh);
+    if (state.extraStatus.readError) h.textContent += ` · ${t.stale}`;
+    if (!active.length) {
+      sec.replaceChildren(head, document.createTextNode(t.extraNoneDetected));
+      tickTimers();
+      return;
+    }
 
     const grid = document.createElement("div");
     const isList = state.viewMode === "list";
@@ -1316,6 +1318,7 @@
       const card = document.createElement("article");
       card.className = "card";
       card.dataset.instId = acct.id;
+      if (best.has(acct.id)) card.classList.add("best-account");
 
       const provDisplay =
         state.groupLabels[acct.provider] ||
@@ -1346,6 +1349,7 @@
       statusBadge.textContent = acct.readError ? t.stale : acct.last ? t.lastServed : t.statusOk;
 
       titleRow.append(title, srcBadge, statusBadge);
+      if (best.has(acct.id)) titleRow.append(document.createTextNode("★"));
 
       const meta = document.createElement("div");
       meta.className = "card-meta";
@@ -1396,6 +1400,14 @@
         '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5l11 11M6.4 6.5a2.2 2.2 0 0 0 3.1 3.1M4.3 4.8C2.8 5.8 1.9 7.2 1.5 8c1 2.2 3.5 4 6.5 4 1.1 0 2.1-.2 3-.6M7.1 4.1c.3-.1.6-.1.9-.1 3 0 5.5 1.8 6.5 4-.4.9-1.1 1.8-2 2.5"/></svg>';
       hideBtn.addEventListener("click", () => hideInstance(acct.id));
 
+      if (acct.canRefresh) {
+        const single = Accounts.button("↻", () => refreshAccount(acct, single), "icon-btn account-refresh");
+        single.title = t.refresh;
+        single.setAttribute("aria-label", `${t.refresh} ${defaultTitle}`);
+        single.dataset.after = String(acct.refreshAfter || 0);
+        single.disabled = pendingAccounts.has(acct.id);
+        cActions.append(single);
+      }
       cActions.append(editBtn, hideBtn);
       cHead.append(headLeft, cActions);
       card.append(cHead);
@@ -1459,7 +1471,13 @@
           : acct.balance;
         usageLine(gHead, credits ? t.credits : t.balance, value);
       }
-      if (Number.isFinite(acct.resets?.count)) usageLine(gHead, t.resets, acct.resets.count);
+      if (acct.rawProvider === "codex" && acct.source === "magpie" && !acct.remotePrefix && acct.canRefresh) {
+        const label = Number.isFinite(acct.resets?.count) ? `${t.resets} ${acct.resets.count} ›` : `${t.credits} ›`;
+        const manage = Accounts.button(label, () => Accounts.manage(acct, state, postAccount, reloadAccount), "policy-link");
+        manage.disabled = !acct.canManage;
+        manage.title = acct.readError ? t.stale : (state.lang.startsWith("zh") ? "管理重置卡与积分" : "Manage resets and credits");
+        gHead.append(manage);
+      } else if (Number.isFinite(acct.resets?.count)) usageLine(gHead, t.resets, acct.resets.count);
       groupEl.append(gHead);
 
       const bucketsEl = document.createElement("div");
@@ -1526,7 +1544,9 @@
       grid.append(card);
     }
 
+    Accounts.addSearch(state, head, grid);
     sec.replaceChildren(head, grid);
+    tickTimers();
   }
 
   function renderT3Panel() {
@@ -1684,7 +1704,6 @@
       state.instances = res.instances || [];
       if (VALID_AUTO_MINUTES.has(Number(res.autoRefreshMinutes))) {
         state.autoRefreshMinutes = Number(res.autoRefreshMinutes);
-        resetAutoTimer();
       }
       if (VALID_VIEW_MODES.has(res.viewMode)) {
         state.viewMode = res.viewMode;
@@ -1710,11 +1729,15 @@
             : [],
           forwardToOtherChats: Boolean(res.extraProviders.forwardToOtherChats),
           showCreditsInT3: res.extraProviders.showCreditsInT3 === true,
+          accountSort: res.extraProviders.accountSort,
+          ...Object.fromEntries(Accounts.settings.map(([key]) => [key, res.extraProviders[key] === true])),
           forwardTargets: Array.isArray(res.extraProviders.forwardTargets)
             ? [...res.extraProviders.forwardTargets]
             : [],
         };
       }
+      resetAutoTimer();
+      state.extraStatus = res.extraStatus || {};
       if (Array.isArray(res.extraAccounts)) {
         state.extraAccounts = res.extraAccounts;
       }
@@ -1757,6 +1780,7 @@
         body: JSON.stringify({ instanceId }),
       });
       state.instances = res.instances || state.instances;
+      state.extraStatus = res.extraStatus || {};
       if (Array.isArray(res.extraAccounts)) {
         state.extraAccounts = res.extraAccounts;
       }
@@ -1769,8 +1793,41 @@
     render();
   }
 
-  async function refreshAll() {
-    for (const inst of visibleInstances()) {
+  const pendingAccounts = new Set();
+  function postAccount(body) {
+    return apiFetch("account", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function reloadAccount(syncT3) {
+    await loadCached();
+    if (syncT3 && state.t3Status?.wired) await refreshT3();
+  }
+
+  async function refreshAccount(acct, button) {
+    if (pendingAccounts.has(acct.id)) return;
+    pendingAccounts.add(acct.id);
+    button.disabled = true;
+    button.textContent = "…";
+    try {
+      await postAccount({ action: "refresh", id: acct.id, binding: acct.binding });
+      await loadCached();
+    } catch (error) {
+      await loadCached();
+      state.error = state.lang.startsWith("zh") ? "账号刷新失败，请核对 Magpie 里的账号状态。" : error.message;
+    } finally {
+      pendingAccounts.delete(acct.id);
+      render();
+    }
+  }
+
+  async function refreshAll(target = "all") {
+    if (state.refreshingExtra) return;
+    state.refreshingExtra = true;
+    for (const inst of target === "all" ? visibleInstances() : []) {
       if (inst.exists && V.remainingCooldownSeconds(inst.nextAllowedAt) === 0) {
         inst.refreshing = true;
       }
@@ -1780,9 +1837,10 @@
       const res = await apiFetch("refresh", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instanceId: "all" }),
+        body: JSON.stringify({ instanceId: target }),
       });
       state.instances = res.instances || state.instances;
+      state.extraStatus = res.extraStatus || {};
       if (Array.isArray(res.extraAccounts)) {
         state.extraAccounts = res.extraAccounts;
       }
@@ -1790,9 +1848,10 @@
     } catch (err) {
       state.error = err.message;
       await loadCached(0);
-      return;
+    } finally {
+      state.refreshingExtra = false;
+      render();
     }
-    render();
   }
 
   function resetAutoTimer() {
@@ -1800,11 +1859,11 @@
       clearInterval(autoTimer);
       autoTimer = null;
     }
-    if (state.autoRefreshMinutes >= 5) {
+    if (state.autoRefreshMinutes >= 5 || state.extraProviders.lowAlert || state.extraProviders.recoveryAlert) {
       // Backend handles scheduled agy CLI refreshes even when this tab is closed;
       // the UI simply polls cached snapshots every 30s while visible to stay in sync.
       autoTimer = setInterval(() => {
-        if (document.hidden) return;
+        if (document.hidden || state.settingsOpen || state.editingIds.size || document.querySelector("dialog[open]")) return;
         loadCached(0);
       }, 30_000);
     }
@@ -1865,7 +1924,7 @@
         await loadCached(0, { discoverExtra: true });
       }
     });
-    $("refreshAll").addEventListener("click", refreshAll);
+    $("refreshAll").addEventListener("click", () => refreshAll());
     $("retryBtn").addEventListener("click", async () => {
       const ok = await loadCached(0);
       if (!ok && (await isServiceReachable())) {
@@ -1898,6 +1957,10 @@
 
     // Update cooldown & reset countdowns in-place once per second (no DOM rebuilds, no network calls)
     setInterval(tickTimers, 1000);
+    setInterval(() => {
+      if (document.hidden || !state.extraProviders.enabled || !state.extraProviders.expiryAlert) return;
+      Accounts.alerts(state, visibleInstances(), visibleExtraAccounts());
+    }, 60_000);
   }
 
   init();

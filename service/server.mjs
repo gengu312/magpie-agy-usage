@@ -1,3 +1,5 @@
+import { createExtraCache } from "./extra-cache.mjs";
+import { createAccountActions } from "./actions.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -5,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverInstances, resolveAgyBinary } from "./discovery.mjs";
 import { fetchMagpieQuotaHistory, readAutoReset } from "./history.mjs";
-import { loadExtraProviderAccounts } from "./providers.mjs";
+import { loadExtraProviderAccounts, resolveMagpieBaseUrl } from "./providers.mjs";
 import { DEFAULT_COOLDOWN_MS, QuotaStore } from "./ratelimit.mjs";
 import {
   buildT3QuotaResponse,
@@ -33,6 +35,9 @@ const UI_ASSETS = {
   "/ui/index.html": { file: "ui.html", mime: "text/html; charset=utf-8" },
   "/ui/style.css": { file: "style.css", mime: "text/css; charset=utf-8" },
   "/ui/view.js": { file: "view.js", mime: "application/javascript; charset=utf-8" },
+  "/ui/accounts.js": { file: "accounts.js", mime: "application/javascript; charset=utf-8" },
+  "/ui/insights.js": { file: "insights.js", mime: "application/javascript; charset=utf-8" },
+  "/ui/insights.css": { file: "insights.css", mime: "text/css; charset=utf-8" },
   "/ui/app.js": { file: "app.js", mime: "application/javascript; charset=utf-8" },
   "/ui/icon.svg": { file: "icon.svg", mime: "image/svg+xml" },
 };
@@ -167,24 +172,43 @@ export function createApp(options = {}) {
   const resolvedT3Path = resolveT3SettingsPath({ t3SettingsPath });
   let pendingRefresh = null;
   const loadExtra = options.loadExtraProviders || loadExtraProviderAccounts;
-  let extraCache = { at: 0, key: "", accounts: [] };
-  const EXTRA_CACHE_TTL_MS = 3_000;
+  const extraCache = createExtraCache(loadExtra);
+  const refreshAfter = new Map();
+  const localGateway = resolveMagpieBaseUrl(options.magpieUrl) === "http://127.0.0.1:3425";
+  const accountAction = options.accountAction || createAccountActions({ magpieUrl: options.magpieUrl });
 
   async function getExtraAccounts({ forceLive = false, allowWhenDisabled = false } = {}) {
     if (!store.extraProviders.enabled && !allowWhenDisabled) return [];
-    const codexSource = store.extraProviders.codexSource || "magpie";
-    const key = `${codexSource}|${forceLive ? "live" : "kept"}`;
-    const nowMs = Date.now();
-    if (!forceLive && extraCache.key === key && nowMs - extraCache.at < EXTRA_CACHE_TTL_MS) {
-      return extraCache.accounts;
-    }
-    const accounts = await loadExtra({
-      codexSource,
-      forceLive,
-      magpieUrl: options.magpieUrl,
+    return extraCache.get({ codexSource: store.extraProviders.codexSource, forceLive, magpieUrl: options.magpieUrl });
+  }
+
+  // Display IDs can be reused when a Magpie alias moves to another login.
+  const bindingKey = crypto.randomBytes(32);
+  function accountBinding(account) {
+    return crypto.createHmac("sha256", bindingKey)
+      .update(JSON.stringify([account.id, account.rawProvider, account.user]))
+      .digest("hex");
+  }
+
+  function publicExtras(accounts) {
+    return accounts.map(account => {
+      const local = localGateway && account.source === "magpie" && !account.remotePrefix && Boolean(account.user);
+      return {
+        ...account,
+        canRefresh: local,
+        canManage: local && account.rawProvider === "codex" && !account.readError,
+        binding: local ? accountBinding(account) : undefined,
+        refreshAfter: refreshAfter.get(account.id) || 0,
+      };
     });
-    extraCache = { at: Date.now(), key: `${codexSource}|kept`, accounts: Array.isArray(accounts) ? accounts : [] };
-    return extraCache.accounts;
+  }
+
+  async function visibleAccount(id) {
+    const { enabled, enabledProviders } = store.extraProviders;
+    if (!enabled || typeof id !== "string" || !id.startsWith("magpie:") || store.hidden.includes(id)) return;
+    const accounts = await getExtraAccounts();
+    return accounts.find((entry) => entry.id === id && entry.source === "magpie" &&
+      (!enabledProviders.length || enabledProviders.includes(entry.provider)));
   }
 
   const uiToken =
@@ -318,11 +342,38 @@ export function createApp(options = {}) {
           ...pub,
           t3Status,
           t3Instances,
-          extraAccounts,
+          extraAccounts: publicExtras(extraAccounts),
+          extraStatus: extraCache.status(),
           instances: store.snapshot(instances),
         },
         API_CORS_HEADERS,
       );
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/account") {
+      try {
+        const body = await readJsonBody(req);
+        const account = await visibleAccount(body?.id);
+        if (!localGateway || !account?.user || account.remotePrefix || body.binding !== accountBinding(account) ||
+            (account.readError && body.action !== "refresh")) {
+          sendJson(res, 409, { ok: false, error: "Refresh this account first" }, API_CORS_HEADERS);
+          return;
+        }
+        if (body.action === "refresh") {
+          const next = refreshAfter.get(account.id);
+          if (next > Date.now()) {
+            sendJson(res, 429, { ok: false, error: "Account refresh cooldown" }, API_CORS_HEADERS);
+            return;
+          }
+          refreshAfter.set(account.id, Date.now() + 30_000);
+        }
+        const result = await accountAction(account, body);
+        if (body.action !== "inspect") extraCache.invalidate();
+        sendJson(res, 200, { ok: true, ...result }, API_CORS_HEADERS);
+      } catch {
+        sendJson(res, 409, { ok: false, error: "Check current account status before retrying" }, API_CORS_HEADERS);
+      }
       return;
     }
 
@@ -334,21 +385,13 @@ export function createApp(options = {}) {
       }
 
       try {
-        const id = ids[0];
-        const accounts = id.startsWith("magpie:") ? await getExtraAccounts() : [];
-        const account = accounts.find((entry) => entry?.id === id && entry.source === "magpie");
-        const { enabled, enabledProviders } = store.extraProviders;
-        if (
-          !enabled ||
-          !account ||
-          store.hidden.includes(id) ||
-          (enabledProviders.length > 0 && !enabledProviders.includes(account.provider))
-        ) {
+        const account = await visibleAccount(ids[0]);
+        if (!account) {
           sendJson(res, 404, { ok: false, error: "Unknown Magpie account" }, API_CORS_HEADERS);
           return;
         }
         const [lines, autoReset] = await Promise.all([
-          fetchMagpieQuotaHistory(account, { magpieUrl: options.magpieUrl }),
+          fetchMagpieQuotaHistory(account, { magpieUrl: options.magpieUrl, days: url.searchParams.get("days") === "30" ? 30 : 7 }),
           readAutoReset(account, options.magpieUrl),
         ]);
         sendJson(res, 200, { ok: true, lines, autoReset }, API_CORS_HEADERS);
@@ -382,7 +425,7 @@ export function createApp(options = {}) {
       try {
         if (!pendingRefresh) {
           const revision = refreshT3CodeSource({ settingsPath: t3SettingsPath, port: activePort });
-          extraCache.at = 0;
+          extraCache.invalidate();
           let resolve;
           const result = new Promise((done) => { resolve = done; });
           const timer = setTimeout(() => resolve(false), 5000);
@@ -463,7 +506,10 @@ export function createApp(options = {}) {
 
       const instances = getInstances();
       const targetId = typeof body?.instanceId === "string" ? body.instanceId : "all";
-      const { results, notFound } = await store.refreshMany(instances, targetId);
+      const extraOnly = targetId === "extra" && store.extraProviders.enabled;
+      const { results, notFound } = extraOnly
+        ? { results: [], notFound: false }
+        : await store.refreshMany(instances, targetId);
       if (notFound) {
         sendJson(
           res,
@@ -490,7 +536,8 @@ export function createApp(options = {}) {
           cooldownSeconds: Math.ceil(store.cooldownMs / 1000),
           ...pub,
           results,
-          extraAccounts,
+          extraAccounts: publicExtras(extraAccounts),
+          extraStatus: extraCache.status(),
           instances: store.snapshot(instances),
         },
         API_CORS_HEADERS,

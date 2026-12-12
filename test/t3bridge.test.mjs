@@ -430,3 +430,19 @@ test("standalone T3 credit labels distinguish zero, missing and invalid balances
     "○ Claude · 5h",
   ]);
 });
+
+test('T3 reset count and low quota markers are opt-in and keep window IDs', () => {
+  const extraAccounts = [{
+    id: 'home', label: 'Home', provider: 'codex', resets: { count: 2 },
+    windows: [{ window: 'weekly', remainingFraction: 0.2 }, { window: '5h', remainingFraction: 0.8 }],
+  }];
+  const windows = options => buildT3QuotaResponse([], {
+    extraAccounts, extraProviders: { enabled: true, ...options },
+  }).accounts[0].windows;
+  const before = windows({});
+  const after = windows({ showResetsInT3: true, showAlertsInT3: true });
+  assert.deepEqual(after.map(w => w.id), before.map(w => w.id));
+  assert.ok(before.every(w => !/[↻⚠]/.test(w.label)));
+  assert.ok(after.every(w => w.label.includes('↻ 2')));
+  assert.deepEqual(after.map(w => w.label.includes('⚠')), [false, true]);
+});

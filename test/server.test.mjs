@@ -311,3 +311,61 @@ test("UI sets frame-ancestors CSP, /ui/icon.svg is token-free, and token 403 inc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('extra-only refresh, failed loads and account actions through authenticated UI', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-account-'));
+  const calls = [];
+  const id = 'magpie:codex:home';
+  const account = { id, source: 'magpie', rawProvider: 'codex', provider: 'codex', windows: [] };
+  Object.defineProperty(account, 'user', { value: 'hidden@example.test' });
+  let offline = false;
+  const svc = await startService({
+    port: 0, quiet: true, cacheFile: path.join(dir, 'cache.json'),
+    t3SettingsPath: path.join(dir, 'settings.json'), discoverInstances: () => [],
+    magpieUrl: 'http://127.0.0.1:3425',
+    loadExtraProviders: async ({ forceLive }) => {
+      calls.push(forceLive ? 'live' : 'cache');
+      if (offline) throw Error('Offline');
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return [account];
+    },
+    accountAction: async (entry, body) => {
+      assert.equal(entry.user, account.user);
+      calls.push(body.action);
+      return {};
+    },
+  });
+  t.after(async () => {
+    await svc.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const api = (route, body, token = svc.uiToken) => fetch(`http://127.0.0.1:${svc.port}/api/${route}`, {
+    headers: { 'X-Agy-Token': token, 'Content-Type': 'application/json', Origin: 'null' },
+    method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+  });
+  const inspect = { id, action: 'inspect' };
+  assert.equal((await api('account', inspect)).status, 409);
+  svc.store.updateSettings({ extraProviders: { enabled: true } });
+  const results = await Promise.all(Array.from({ length: 6 }, async () => (await api('usage')).json()));
+  assert.deepEqual(calls, ['cache']);
+  assert.equal(results.every(r => r.extraAccounts[0].canManage && !r.extraAccounts[0].user), true);
+  assert.equal((await api('account', { ...inspect, binding: 'previous-login' })).status, 409);
+  inspect.binding = results[0].extraAccounts[0].binding;
+  assert.equal((await api('account', inspect, 'invalid')).status, 403);
+  svc.store.updateSettings({ hidden: [id] });
+  assert.equal((await api('account', inspect)).status, 409);
+  svc.store.updateSettings({ hidden: [] });
+  assert.equal((await api('account', inspect)).status, 200);
+  const refresh = { ...inspect, action: 'refresh' };
+  assert.equal((await api('account', refresh)).status, 200);
+  assert.equal((await api('account', refresh)).status, 429);
+  offline = true;
+  const response = await api('refresh', { instanceId: 'extra' });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.extraStatus.readError, true);
+  assert.equal(data.extraAccounts[0].id, id);
+  assert.equal(data.extraAccounts[0].canManage, false);
+  assert.equal((await api('account', inspect)).status, 409);
+  assert.deepEqual(calls, ['cache', 'inspect', 'refresh', 'cache', 'live']);
+});

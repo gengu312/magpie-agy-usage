@@ -37,7 +37,8 @@ export async function fetchMagpieQuotaHistory(account, options = {}) {
 
   // Magpie stores history by original provider and lowercased user.
   const user = account.user.toLowerCase();
-  const query = new URLSearchParams({ days: "7", provider, user });
+  const days = options.days === 30 || options.days === "30" ? "30" : "7";
+  const query = new URLSearchParams({ days, provider, user });
   const baseUrl = resolveMagpieBaseUrl(options.magpieUrl);
   const response = await fetch(`${baseUrl}/v1/magpie/quotas/history?${query}`, {
     headers: { Accept: "application/json" },
@@ -60,10 +61,17 @@ export async function fetchMagpieQuotaHistory(account, options = {}) {
         continue;
       }
       const timestamp = Date.parse(point.at);
-      if (Number.isFinite(timestamp)) {
-        points.push({ at: new Date(timestamp).toISOString(), left: point.left });
+      if (!Number.isFinite(timestamp)) continue;
+      const reading = { at: new Date(timestamp).toISOString(), left: point.left };
+      const start = typeof point.start === "string" ? Date.parse(point.start) : NaN;
+      const end = typeof point.resetsAt === "string" ? Date.parse(point.resetsAt) : NaN;
+      if (start > 0 && start <= timestamp && timestamp < end) {
+        reading.start = new Date(start).toISOString();
+        reading.resetsAt = new Date(end).toISOString();
       }
+      points.push(reading);
     }
+    points.sort((a, b) => a.at.localeCompare(b.at));
     if (points.length > 0) lines.push({ name: line.name, points });
   }
   return lines;

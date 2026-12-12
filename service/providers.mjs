@@ -225,7 +225,6 @@ export function normalizeMagpieQuotas(rawList) {
  */
 export async function fetchMagpieProviderQuotas(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
-  if (typeof fetchImpl !== "function") return [];
   const baseUrl = resolveMagpieBaseUrl(options.magpieUrl, options.env || process.env);
   const kept = options.forceLive ? "" : "?kept=1";
   const url = `${baseUrl}/v1/magpie/quotas${kept}`;
@@ -236,12 +235,18 @@ export async function fetchMagpieProviderQuotas(options = {}) {
     const res = await fetchImpl(url, {
       method: "GET",
       headers: { Accept: "application/json" },
+      redirect: "error",
       signal: controller.signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error("Magpie quota request failed");
     const data = await res.json();
+    if (!Array.isArray(data) && !Array.isArray(data?.data) && !Array.isArray(data?.quotas)) {
+      throw new Error("Invalid Magpie quota response");
+    }
     return normalizeMagpieQuotas(data);
   } catch {
+    // A failed gateway read must not hide usable local Codex data.
+    options.onMagpieError?.();
     return [];
   } finally {
     clearTimeout(timer);

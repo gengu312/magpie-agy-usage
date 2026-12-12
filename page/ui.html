@@ -6,6 +6,9 @@
 <title>AGY Quota</title>
 <link rel="stylesheet" href="style.css">
 <script src="view.js"></script>
+<link rel="stylesheet" href="insights.css">
+<script src="insights.js"></script>
+<script src="accounts.js"></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -50,6 +53,7 @@
     <button type="button" class="btn small" id="retryBtn" data-t="retry">Retry</button>
   </div>
 
+  <div id="quotaAlerts" role="status" hidden></div>
   <main class="instances" id="instances"></main>
   <section class="extra-section" id="extraSection" hidden></section>
   <p class="empty" id="empty" hidden></p>

@@ -1,0 +1,29 @@
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.history-head .seg button {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.history-head .seg button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.history-head + div canvas {
+  color: var(--accent);
+  margin: 3px 0 6px;
+}
+
+.history-head + div :is(button, textarea) {
+  display: block;
+  max-width: 100%;
+  margin-top: 6px;
+}
