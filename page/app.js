@@ -432,6 +432,9 @@
       const cdSec = V.remainingCooldownSeconds(inst.nextAllowedAt, nowMs);
       const isRefreshing = Boolean(inst.refreshing);
 
+      const previousError = card.querySelector(".card-error");
+      if (previousError) previousError.hidden = isRefreshing;
+
       const statusBadge = card.querySelector("[data-role='status']");
       if (statusBadge) {
         const s = computeStatusBadge(inst, cdSec, t);
@@ -770,6 +773,7 @@
       if (inst.error) {
         const errBox = document.createElement("div");
         errBox.className = "card-error";
+        errBox.hidden = isRefreshing;
         errBox.textContent = V.usageError(inst, state.lang);
         card.append(errBox);
       }

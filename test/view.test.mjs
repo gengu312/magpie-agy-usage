@@ -77,3 +77,13 @@ test('sign-in errors distinguish stale quota from a missing snapshot', () => {
   assert.match(V.usageError(inst, 'zh'), /缓存.*:03:22/);
   assert.match(V.usageError(inst, 'en'), /cached data/);
 });
+
+test('network failures show a short retry message and retain the cache timestamp', () => {
+  const inst = {
+    error: 'Command failed: /private/agy usage --json Error: Eligibility check failed: Post "https://example.test": EOF',
+    data: { groups: [] }, lastFetchedAt: '2026-12-12T14:18:26Z',
+  };
+  assert.match(V.usageError(inst, 'zh'), /网络.*缓存.*:18:26/);
+  assert.doesNotMatch(V.usageError(inst, 'zh'), /private|https|登录/);
+  assert.match(V.usageError(inst, 'en'), /network.*cached data/);
+});
