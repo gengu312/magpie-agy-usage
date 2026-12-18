@@ -12,6 +12,7 @@
     maskAccounts: false,
     hidden: [],
     aliases: {},
+    plans: {},
     groupLabels: {},
     extraProviders: {
       enabled: false,
@@ -35,6 +36,7 @@
     t3Status: null,
     t3Refreshing: false,
     t3Feedback: "",
+    t3ModeOpen: false,
     t3Manual: null,
     editingIds: new Set(),
     instances: [],
@@ -84,11 +86,15 @@
   }
 
   function paintControls() {
-    $("autoSeg")
-      .querySelectorAll("button")
-      .forEach((b) => {
-        b.setAttribute("aria-selected", String(Number(b.dataset.minutes) === state.autoRefreshMinutes));
+    const t = V.text(state.lang);
+    const autoSel = $("autoSelect");
+    if (autoSel) {
+      autoSel.value = String(state.autoRefreshMinutes);
+      autoSel.querySelectorAll("option").forEach((opt) => {
+        const mins = Number(opt.value);
+        opt.textContent = mins === 0 ? `${t.autoRefreshPrefix} ${t.off}` : `${t.autoRefreshPrefix} ${mins}m`;
       });
+    }
     $("viewSeg")
       .querySelectorAll("button")
       .forEach((b) => {
@@ -170,12 +176,11 @@
     return data;
   }
 
-  function computeStatusBadge(inst, cdSec, t) {
+  function computeStatusBadge(inst, _cdSec, t) {
     if (!inst.exists) return { cls: "badge missing", text: t.statusMissing };
     if (inst.refreshing) return { cls: "badge refreshing", text: t.statusRefreshing };
     if (inst.error) return { cls: "badge error", text: t.statusError };
-    if (cdSec > 0) return { cls: "badge cooldown", text: t.statusCooldown };
-    if (inst.data) return { cls: "badge ok", text: t.statusOk };
+    if (inst.data) return null;
     return { cls: "badge", text: t.statusIdle };
   }
 
@@ -264,6 +269,181 @@
     } catch {
       // best-effort persistence
     }
+  }
+
+  async function savePlan(instId, nextPlan) {
+    const clean = String(nextPlan || "").trim().slice(0, 24);
+    if (clean) {
+      state.plans[instId] = clean;
+    } else {
+      delete state.plans[instId];
+    }
+    const inst = state.instances.find((i) => i.id === instId);
+    if (inst) inst.plan = clean;
+    render();
+
+    try {
+      await apiFetch("settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plans: { [instId]: clean } }),
+      });
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  const PLAN_CYCLE = ["Ultra", "Pro", "Plus", "Free", ""];
+
+  function nextPlanInCycle(currentPlan) {
+    const cur = V.formatPlanLabel(currentPlan).toLowerCase();
+    const idx = PLAN_CYCLE.findIndex((p) => p.toLowerCase() === cur);
+    return PLAN_CYCLE[(idx + 1) % PLAN_CYCLE.length];
+  }
+
+  function createPlanBadge(rawPlan, onCycle, t) {
+    const label = V.formatPlanLabel(rawPlan);
+    if (!label) return null;
+    const tone = V.planTone(label);
+    const badge = document.createElement("span");
+    badge.className = tone ? `badge plan plan-${tone}` : "badge plan";
+    badge.textContent = label;
+    if (typeof onCycle === "function") {
+      badge.classList.add("clickable");
+      if (t?.clickCyclePlan) badge.title = t.clickCyclePlan;
+      badge.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onCycle();
+      });
+    }
+    return badge;
+  }
+
+  function attachInlineTitleEdit(titleEl, targetId, currentAlias, placeholder, t) {
+    titleEl.classList.add("editable");
+    titleEl.title = titleEl.title ? `${titleEl.title} · ${t.dblClickRename}` : t.dblClickRename;
+    titleEl.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      const wrap = document.createElement("span");
+      wrap.className = "inline-title-edit";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "editor-input";
+      input.maxLength = 48;
+      input.placeholder = placeholder || t.aliasPlaceholder;
+      input.value = currentAlias || "";
+      const done = document.createElement("button");
+      done.type = "button";
+      done.className = "btn small primary";
+      done.textContent = t.doneBtn;
+      let finished = false;
+      const commit = (cancel = false) => {
+        if (finished) return;
+        finished = true;
+        if (!cancel) {
+          saveAlias(targetId, input.value);
+        }
+        render();
+      };
+      input.addEventListener("input", () => saveAlias(targetId, input.value));
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") commit(false);
+        if (ev.key === "Escape") commit(true);
+      });
+      input.addEventListener("blur", (ev) => {
+        if (ev.relatedTarget === done) return;
+        commit(false);
+      });
+      done.addEventListener("click", () => commit(false));
+      wrap.append(input, done);
+      titleEl.replaceWith(wrap);
+      input.focus();
+      input.select();
+    });
+  }
+
+  function appendAliasEditorRow(editor, targetId, currentAlias, placeholder, t) {
+    const aliasRow = document.createElement("div");
+    aliasRow.className = "editor-row";
+    const aliasLbl = document.createElement("span");
+    aliasLbl.className = "editor-label";
+    aliasLbl.textContent = t.aliasLabel;
+    const aliasInput = document.createElement("input");
+    aliasInput.type = "text";
+    aliasInput.className = "editor-input";
+    aliasInput.maxLength = 48;
+    aliasInput.placeholder = placeholder || t.aliasPlaceholder;
+    aliasInput.value = currentAlias || "";
+    aliasInput.addEventListener("input", () => saveAlias(targetId, aliasInput.value));
+    aliasInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        state.editingIds.delete(targetId);
+        render();
+      }
+    });
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.className = "btn small";
+    doneBtn.textContent = t.doneBtn;
+    doneBtn.addEventListener("click", () => {
+      saveAlias(targetId, aliasInput.value);
+      state.editingIds.delete(targetId);
+      render();
+    });
+    aliasRow.append(aliasLbl, aliasInput, doneBtn);
+    editor.append(aliasRow);
+  }
+
+  function appendPlanEditorRow(editor, instId, currentPlan, t) {
+    const planRow = document.createElement("div");
+    planRow.className = "editor-row";
+    const planLbl = document.createElement("span");
+    planLbl.className = "editor-label";
+    planLbl.textContent = t.planLabel;
+
+    const wrap = document.createElement("div");
+    wrap.className = "plan-editor-wrap";
+    const chips = document.createElement("div");
+    chips.className = "filter-chips";
+    const normalizedCurrent = V.formatPlanLabel(currentPlan).toLowerCase();
+    for (const preset of ["Ultra", "Pro", "Plus", "Free"]) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "filter-chip";
+      const isActive = normalizedCurrent === preset.toLowerCase();
+      chip.setAttribute("aria-pressed", String(isActive));
+      chip.textContent = preset;
+      chip.addEventListener("click", () => savePlan(instId, isActive ? "" : preset));
+      chips.append(chip);
+    }
+
+    const planInput = document.createElement("input");
+    planInput.type = "text";
+    planInput.className = "editor-input plan-custom-input";
+    planInput.maxLength = 24;
+    planInput.placeholder = t.planPlaceholder;
+    planInput.value = currentPlan || "";
+    planInput.addEventListener("change", () => savePlan(instId, planInput.value));
+    planInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        savePlan(instId, planInput.value);
+        state.editingIds.delete(instId);
+        render();
+      }
+    });
+    const planDone = document.createElement("button");
+    planDone.type = "button";
+    planDone.className = "btn small";
+    planDone.textContent = t.doneBtn;
+    planDone.addEventListener("click", () => {
+      savePlan(instId, planInput.value);
+      state.editingIds.delete(instId);
+      render();
+    });
+
+    wrap.append(chips, planInput, planDone);
+    planRow.append(planLbl, wrap);
+    editor.append(planRow);
   }
 
   async function toggleInstanceFilter(instId, key) {
@@ -388,19 +568,17 @@
    * Updates countdowns, cooldown badges, and button states in-place every second
    * without tearing down DOM nodes (preserves click targets, drag state & hover tooltips).
    */
-  function formatCardMeta(inst, t, cdSec) {
+  function formatCardMeta(inst, _t, _cdSec) {
     const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
-    const cdStr = cdSec > 0 ? `${t.nextRefreshIn} ${cdSec}s` : t.readyToRefresh;
-    const t3Origin = V.t3OriginText(inst, state.lang);
     const accountStr = inst.account ? V.maskAccount(inst.account, state.maskAccounts) : "";
     const parts = [];
     if (accountStr) {
       parts.push(accountStr);
+    } else {
+      const t3Origin = V.t3OriginText(inst, state.lang);
+      if (t3Origin) parts.push(t3Origin.replace(/\s*\([^)]+\)\s*$/, ""));
     }
-    if (t3Origin) {
-      parts.push(t3Origin.replace(/\s*\([^)]+\)\s*$/, ""));
-    }
-    parts.push(updatedStr.replace(/^(上次更新|Updated)\s*/i, ""), cdStr);
+    parts.push(updatedStr.replace(/^(上次更新|Updated)\s*/i, ""));
     return parts.join(" · ");
   }
 
@@ -438,8 +616,13 @@
       const statusBadge = card.querySelector("[data-role='status']");
       if (statusBadge) {
         const s = computeStatusBadge(inst, cdSec, t);
-        statusBadge.className = s.cls;
-        statusBadge.textContent = s.text;
+        if (s) {
+          statusBadge.hidden = false;
+          statusBadge.className = s.cls;
+          statusBadge.textContent = s.text;
+        } else {
+          statusBadge.hidden = true;
+        }
       }
 
       const meta = card.querySelector("[data-role='meta']");
@@ -611,7 +794,14 @@
       title.className = "card-title";
       title.textContent = V.instanceTitle(inst, state.lang);
       title.title = title.textContent;
+      attachInlineTitleEdit(title, inst.id, inst.alias || state.aliases[inst.id] || "", inst.t3DisplayName || t.aliasPlaceholder, t);
       titleRow.append(title);
+
+      const curPlan = inst.plan || state.plans[inst.id] || "";
+      const planBadge = createPlanBadge(curPlan, () => savePlan(inst.id, nextPlanInCycle(curPlan)), t);
+      if (planBadge) {
+        titleRow.append(planBadge);
+      }
 
       const t3Origin = V.t3OriginText(inst, state.lang);
 
@@ -633,11 +823,15 @@
       const statusBadge = document.createElement("span");
       statusBadge.dataset.role = "status";
       const s = computeStatusBadge(inst, cdSec, t);
-      statusBadge.className = s.cls;
-      statusBadge.textContent = s.text;
+      if (s) {
+        statusBadge.className = s.cls;
+        statusBadge.textContent = s.text;
+      } else {
+        statusBadge.hidden = true;
+      }
       titleRow.append(statusBadge);
 
-      const meta = document.createElement("div");
+      const meta = document.createElement("span");
       meta.className = "card-meta";
       meta.dataset.role = "meta";
       const updatedStr = V.formatUpdatedTime(inst.lastFetchedAt, state.lang);
@@ -647,8 +841,9 @@
       if (t3Origin) metaTitleParts.push(t3Origin);
       metaTitleParts.push(updatedStr);
       meta.title = metaTitleParts.join(" · ");
+      titleRow.append(meta);
 
-      left.append(titleRow, meta);
+      left.append(titleRow);
       headLeft.append(left);
 
       const headActions = document.createElement("div");
@@ -721,25 +916,7 @@
           editor.append(originRow);
         }
 
-        const aliasRow = document.createElement("div");
-        aliasRow.className = "editor-row";
-        const aliasLbl = document.createElement("span");
-        aliasLbl.className = "editor-label";
-        aliasLbl.textContent = t.aliasLabel;
-        const aliasInput = document.createElement("input");
-        aliasInput.type = "text";
-        aliasInput.className = "editor-input";
-        aliasInput.maxLength = 48;
-        aliasInput.placeholder = inst.t3DisplayName || t.aliasPlaceholder;
-        aliasInput.value = inst.alias || state.aliases[inst.id] || "";
-        aliasInput.addEventListener("input", () => saveAlias(inst.id, aliasInput.value));
-        aliasInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            state.editingIds.delete(inst.id);
-            render();
-          }
-        });
-        aliasRow.append(aliasLbl, aliasInput);
+        appendAliasEditorRow(editor, inst.id, inst.alias || state.aliases[inst.id] || "", inst.t3DisplayName || t.aliasPlaceholder, t);
 
         const filterRow = document.createElement("div");
         filterRow.className = "editor-row";
@@ -766,7 +943,8 @@
         }
         filterRow.append(filterLbl, chipsWrap);
 
-        editor.append(aliasRow, filterRow);
+        editor.append(filterRow);
+        appendPlanEditorRow(editor, inst.id, inst.plan || state.plans[inst.id] || "", t);
         card.append(editor);
       }
 
@@ -1345,27 +1523,45 @@
       title.className = "card-title";
       title.textContent = state.aliases[acct.id] || defaultTitle;
       title.title = state.aliases[acct.id] ? `${state.aliases[acct.id]} (${defaultTitle})` : defaultTitle;
+      attachInlineTitleEdit(title, acct.id, state.aliases[acct.id] || "", defaultTitle, t);
+      titleRow.append(title);
+
+      const effectivePlan = state.plans[acct.id] || acct.plan || "";
+      const planBadge = createPlanBadge(effectivePlan, () => savePlan(acct.id, nextPlanInCycle(effectivePlan)), t);
+      if (planBadge) {
+        titleRow.append(planBadge);
+      }
 
       const srcBadge = document.createElement("span");
       srcBadge.className = "badge";
       srcBadge.textContent = acct.source === "local" ? t.sourceLocal : t.sourceMagpie;
+      titleRow.append(srcBadge);
 
-      const statusBadge = document.createElement("span");
-      statusBadge.className = acct.readError ? "badge error" : "badge ok";
-      statusBadge.textContent = acct.readError ? t.stale : acct.last ? t.lastServed : t.statusOk;
+      if (acct.readError || acct.last) {
+        const statusBadge = document.createElement("span");
+        statusBadge.className = acct.readError ? "badge error" : "badge ok";
+        statusBadge.textContent = acct.readError ? t.stale : t.lastServed;
+        titleRow.append(statusBadge);
+      }
+      if (best.has(acct.id)) {
+        const star = document.createElement("span");
+        star.className = "best-star";
+        star.textContent = "★";
+        titleRow.append(star);
+      }
 
-      titleRow.append(title, srcBadge, statusBadge);
-      if (best.has(acct.id)) titleRow.append(document.createTextNode("★"));
-
-      const meta = document.createElement("div");
+      const meta = document.createElement("span");
       meta.className = "card-meta";
       const metaParts = [];
       if (state.aliases[acct.id] && maskedLabel) {
-        metaParts.push(maskedLabel);
+        const planTag = V.formatPlanLabel(effectivePlan);
+        const cleanLabel = planTag
+          ? maskedLabel.replace(new RegExp(`\\s*[·•-]\\s*${planTag}$`, "i"), "").trim()
+          : maskedLabel;
+        if (cleanLabel) metaParts.push(cleanLabel);
       }
-      metaParts.push(provDisplay);
-      if (acct.plan && !metaParts.some((p) => p.toLowerCase().includes(acct.plan.toLowerCase()))) {
-        metaParts.push(acct.plan);
+      if (!state.aliases[acct.id] && !defaultTitle.toLowerCase().includes(provDisplay.toLowerCase())) {
+        metaParts.push(provDisplay);
       }
       if (V.isValidResetTime(acct.until)) {
         metaParts.push(`${t.expires} ${new Date(acct.until).toLocaleDateString(state.lang, { month: "short", day: "numeric" })}`);
@@ -1373,9 +1569,11 @@
       const updatedStr = V.formatUpdatedTime(acct.asOf || acct.readAt, state.lang);
       metaParts.push(updatedStr.replace(/^(上次更新|Updated)\s*/i, ""));
       meta.textContent = metaParts.join(" · ");
-      meta.title = meta.textContent;
+      const fullMeta = [maskedLabel, provDisplay, V.formatPlanLabel(effectivePlan), updatedStr].filter(Boolean).join(" · ");
+      meta.title = fullMeta;
+      titleRow.append(meta);
 
-      left.append(titleRow, meta);
+      left.append(titleRow);
       headLeft.append(left);
 
       const cActions = document.createElement("div");
@@ -1435,26 +1633,8 @@
           editor.append(acctRow);
         }
 
-        const aliasRow = document.createElement("div");
-        aliasRow.className = "editor-row";
-        const aliasLbl = document.createElement("span");
-        aliasLbl.className = "editor-label";
-        aliasLbl.textContent = t.aliasLabel;
-        const aliasInput = document.createElement("input");
-        aliasInput.type = "text";
-        aliasInput.className = "editor-input";
-        aliasInput.maxLength = 48;
-        aliasInput.placeholder = defaultTitle;
-        aliasInput.value = state.aliases[acct.id] || "";
-        aliasInput.addEventListener("input", () => saveAlias(acct.id, aliasInput.value));
-        aliasInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            state.editingIds.delete(acct.id);
-            render();
-          }
-        });
-        aliasRow.append(aliasLbl, aliasInput);
-        editor.append(aliasRow);
+        appendAliasEditorRow(editor, acct.id, state.aliases[acct.id] || "", defaultTitle, t);
+        appendPlanEditorRow(editor, acct.id, effectivePlan, t);
         card.append(editor);
       }
 
@@ -1581,6 +1761,20 @@
     pill.textContent = wired ? t.t3Wired : t.t3NotWired;
     titleWrap.append(h, pill);
 
+    const modeSummaryLabel =
+      state.t3.sidebarMode === "all-mark-active"
+        ? t.t3ModeAll
+        : state.t3.sidebarMode === "others-only"
+          ? t.t3ModeOthers
+          : t.t3ModePer;
+    const sortSummaryLabel = (state.t3.sortBy || "by-window") === "by-model" ? t.t3SortModel : t.t3SortWindow;
+    if (wired) {
+      const modePill = document.createElement("span");
+      modePill.className = "t3-summary-pill";
+      modePill.textContent = `${modeSummaryLabel} · ${sortSummaryLabel}`;
+      titleWrap.append(modePill);
+    }
+
     const controls = document.createElement("div");
     controls.className = "t3-controls";
 
@@ -1624,7 +1818,6 @@
     wireBtn.disabled = st?.settingsFound === false || state.t3Refreshing;
     wireBtn.addEventListener("click", () => (wired ? unwireT3() : wireT3()));
 
-    controls.append(modeSeg, sortSeg);
     if (wired) {
       const refresh = document.createElement("button");
       refresh.type = "button";
@@ -1634,6 +1827,8 @@
       refresh.disabled = state.t3Refreshing;
       refresh.addEventListener("click", refreshT3);
       controls.append(refresh);
+    } else {
+      controls.append(modeSeg, sortSeg);
     }
     controls.append(wireBtn);
     head.append(titleWrap, controls);
@@ -1707,7 +1902,23 @@
         await settingsWrite;
         return apiFetch("t3/preview");
       }, saveExtraProviders);
-    panel.replaceChildren(head, hint, preview, manual);
+    const modeDetails = wired ? document.createElement("details") : null;
+    if (modeDetails) {
+      modeDetails.className = "t3-manual";
+      modeDetails.open = state.t3ModeOpen;
+      const modeSummary = document.createElement("summary");
+      modeSummary.textContent = t.t3SettingsSummary;
+      const modeBody = document.createElement("div");
+      modeBody.className = "t3-mode-row";
+      modeBody.append(modeSeg, sortSeg);
+      modeDetails.append(modeSummary, modeBody);
+      modeDetails.addEventListener("toggle", () => {
+        state.t3ModeOpen = modeDetails.open;
+      });
+    }
+
+    const tailNodes = [head, ...(wired && state.t3Feedback ? [hint] : []), ...(modeDetails ? [modeDetails] : []), ...(preview ? [preview] : []), manual];
+    panel.replaceChildren(...tailNodes);
   }
 
   async function loadCached(retries = 0, opts = {}) {
@@ -1732,6 +1943,9 @@
       }
       if (res.aliases && typeof res.aliases === "object") {
         state.aliases = { ...res.aliases };
+      }
+      if (res.plans && typeof res.plans === "object") {
+        state.plans = { ...res.plans };
       }
       if (res.groupLabels && typeof res.groupLabels === "object" && !Object.keys(pendingLabels).length) {
         state.groupLabels = { ...res.groupLabels };
@@ -1954,10 +2168,8 @@
         location.reload();
       }
     });
-    $("autoSeg").addEventListener("click", (e) => {
-      const btn = e.target.closest("button");
-      if (!btn) return;
-      const mins = Number(btn.dataset.minutes);
+    $("autoSelect").addEventListener("change", (e) => {
+      const mins = Number(e.target.value);
       if (mins === state.autoRefreshMinutes) return;
       saveAutoOption(mins);
     });

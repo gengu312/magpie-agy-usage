@@ -191,6 +191,7 @@ export class QuotaStore {
     this.order = loaded.order;
     this.hidden = loaded.hidden;
     this.aliases = loaded.aliases;
+    this.plans = loaded.plans;
     this.groupLabels = loaded.groupLabels;
     this.extraProviders = loaded.extraProviders;
     this.t3 = loaded.t3;
@@ -223,6 +224,14 @@ export class QuotaStore {
             }
           }
         }
+        const plans = {};
+        if (parsed.plans && typeof parsed.plans === "object" && !Array.isArray(parsed.plans)) {
+          for (const [k, v] of Object.entries(parsed.plans)) {
+            if (typeof k === "string" && typeof v === "string" && v.trim()) {
+              plans[k] = v.trim().slice(0, 24);
+            }
+          }
+        }
         const groupLabels = normalizeGroupLabels(parsed.groupLabels);
         const extraProviders = normalizeExtraProviders(parsed.extraProviders);
         const rawT3 = parsed.t3 && typeof parsed.t3 === "object" ? parsed.t3 : {};
@@ -248,6 +257,7 @@ export class QuotaStore {
           order,
           hidden,
           aliases,
+          plans,
           groupLabels,
           extraProviders,
           t3: { managementKey, sidebarMode, sortBy, instanceFilters },
@@ -265,6 +275,7 @@ export class QuotaStore {
       order: [],
       hidden: [],
       aliases: {},
+      plans: {},
       groupLabels: {},
       extraProviders: normalizeExtraProviders(null),
       t3: {
@@ -293,6 +304,7 @@ export class QuotaStore {
             order: this.order,
             hidden: this.hidden,
             aliases: this.aliases,
+            plans: this.plans,
             groupLabels: this.groupLabels,
             extraProviders: this.extraProviders,
             t3: this.t3,
@@ -356,6 +368,22 @@ export class QuotaStore {
         }
       }
       this.aliases = nextAliases;
+    }
+    if (patch.plans !== undefined) {
+      if (!patch.plans || typeof patch.plans !== "object" || Array.isArray(patch.plans)) {
+        throw new Error("plans must be an object");
+      }
+      const nextPlans = { ...this.plans };
+      for (const [k, v] of Object.entries(patch.plans)) {
+        if (typeof k !== "string" || !k.trim()) continue;
+        const clean = typeof v === "string" ? v.trim().slice(0, 24) : "";
+        if (clean) {
+          nextPlans[k] = clean;
+        } else {
+          delete nextPlans[k];
+        }
+      }
+      this.plans = nextPlans;
     }
     if (patch.t3 !== undefined) {
       if (!patch.t3 || typeof patch.t3 !== "object" || Array.isArray(patch.t3)) {
@@ -428,6 +456,7 @@ export class QuotaStore {
       order: this.order,
       hidden: this.hidden,
       aliases: this.aliases,
+      plans: this.plans,
       groupLabels: this.groupLabels,
       extraProviders: this.extraProviders,
       t3: {
@@ -471,6 +500,7 @@ export class QuotaStore {
         t3DisplayName: inst.t3DisplayName || null,
         label: inst.label,
         alias: this.aliases[inst.id] || "",
+        plan: this.plans[inst.id] || "",
         account: rec?.account || null,
         source: inst.source,
         isolated: Boolean(inst.isolated),

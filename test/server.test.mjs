@@ -306,6 +306,15 @@ test("UI sets frame-ancestors CSP, /ui/icon.svg is token-free, and token 403 inc
     const usageJson = await okUsage.json();
     assert.equal(usageJson.dataDir, path.join(customMagpieDir, "plugin-data", "magpie-agy-usage"));
     assert.equal(usageJson.dataDirMode, "auto");
+
+    const planRes = await fetch(`http://127.0.0.1:${svc.port}/api/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agy-Token": svc.uiToken },
+      body: JSON.stringify({ plans: { "t3:antigravity": "Ultra" } }),
+    });
+    assert.equal(planRes.status, 200);
+    const planJson = await planRes.json();
+    assert.equal(planJson.plans["t3:antigravity"], "Ultra");
   } finally {
     await svc.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

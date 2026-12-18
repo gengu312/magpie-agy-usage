@@ -10,6 +10,8 @@
       editItem: "Customize",
       aliasLabel: "Display name",
       aliasPlaceholder: "Custom name (e.g. Main)",
+      planLabel: "Plan",
+      planPlaceholder: "Custom (e.g. Ultra / Pro)",
       accountLabel: "Account",
       maskAccounts: "Mask account names",
       unmaskAccounts: "Show full account names",
@@ -28,7 +30,12 @@
       filterClaude: "Claude",
       filter5h: "5h",
       filter7d: "7d",
+      doneBtn: "Done",
+      clickCyclePlan: "Click to switch plan tier",
+      dblClickRename: "Double-click to rename",
+      autoRefreshPrefix: "Auto:",
       t3BridgeTitle: "T3 Code Sidebar Bridge",
+      t3SettingsSummary: "Mode & ordering",
       t3Wired: "Connected to T3 Code",
       t3NotWired: "Not connected",
       t3ModeAll: "All (● active)",
@@ -138,6 +145,8 @@
       editItem: "自定义条目",
       aliasLabel: "显示名称",
       aliasPlaceholder: "自定义简称（如：主力 / 备用）",
+      planLabel: "订阅套餐",
+      planPlaceholder: "自定义（如：Ultra / Pro）",
       accountLabel: "登录账号",
       maskAccounts: "隐藏/打码账号名",
       unmaskAccounts: "显示完整账号名",
@@ -156,7 +165,12 @@
       filterClaude: "Claude",
       filter5h: "5h",
       filter7d: "7d",
+      doneBtn: "完成",
+      clickCyclePlan: "点击切换套餐等级",
+      dblClickRename: "双击修改名称",
+      autoRefreshPrefix: "自动:",
       t3BridgeTitle: "T3 Code 右侧栏同步",
+      t3SettingsSummary: "显示模式与排序",
       t3Wired: "已接入 T3 Code",
       t3NotWired: "未接入",
       t3ModeAll: "同屏对齐（● 当前）",
@@ -429,6 +443,34 @@
     return desc.replace(/^Models within this group:\s*/i, "").trim();
   }
 
+  function formatPlanLabel(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) return "";
+    const low = clean.toLowerCase();
+    if (low === "ultra" || low === "google ai ultra") return "Ultra";
+    if (low === "pro" || low === "google ai pro") return "Pro";
+    if (low === "plus" || low === "chatgpt plus") return "Plus";
+    if (low === "free") return "Free";
+    if (low === "team" || low === "teams") return "Team";
+    if (low === "max") return "Max";
+    if (low === "enterprise") return "Enterprise";
+    if (low === "business") return "Business";
+    if (low.length <= 16 && /^[a-z0-9 _-]+$/i.test(clean)) {
+      return clean.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+    }
+    return clean;
+  }
+
+  function planTone(raw) {
+    const low = String(raw || "").trim().toLowerCase();
+    if (!low) return "";
+    if (low.includes("ultra")) return "ultra";
+    if (low.includes("pro") || low === "max") return "pro";
+    if (low.includes("plus") || low.includes("team")) return "plus";
+    if (low.includes("free")) return "free";
+    return "";
+  }
+
   globalThis.AgyQuotaView = {
     text,
     instanceTitle,
@@ -447,5 +489,7 @@
     maskAccountLabel,
     disabledLabel,
     stripGroupModelHint,
+    formatPlanLabel,
+    planTone,
   };
 })();

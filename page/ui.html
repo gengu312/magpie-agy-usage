@@ -16,7 +16,6 @@
   <header class="top">
     <div class="title-wrap">
       <h1 data-t="title">AGY Quota</h1>
-      <p class="subtitle" id="subtitle" data-t="subtitle">Cached locally · official agy usage --json only</p>
     </div>
     <div class="actions">
       <div class="seg" role="tablist" id="viewSeg" aria-label="View mode">
@@ -29,13 +28,13 @@
           <span data-t="viewList">List</span>
         </button>
       </div>
-      <div class="seg" role="tablist" id="autoSeg" aria-label="Auto refresh interval">
-        <button type="button" role="tab" data-minutes="0" data-t="off">Off</button>
-        <button type="button" role="tab" data-minutes="5">5m</button>
-        <button type="button" role="tab" data-minutes="15">15m</button>
-        <button type="button" role="tab" data-minutes="30">30m</button>
-        <button type="button" role="tab" data-minutes="60">60m</button>
-      </div>
+      <select class="top-select" id="autoSelect" aria-label="Auto refresh interval">
+        <option value="0" data-t="off">Off</option>
+        <option value="5">5m</option>
+        <option value="15">15m</option>
+        <option value="30">30m</option>
+        <option value="60">60m</option>
+      </select>
       <button type="button" class="icon-btn top-settings-btn" id="maskToggle" data-t-title="maskAccounts" title="Mask account names" aria-pressed="false">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8c1.1-2.4 3.5-4 6.5-4s5.4 1.6 6.5 4c-1.1 2.4-3.5 4-6.5 4S2.6 10.4 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>
       </button>

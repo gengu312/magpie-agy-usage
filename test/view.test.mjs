@@ -87,3 +87,15 @@ test('network failures show a short retry message and retain the cache timestamp
   assert.doesNotMatch(V.usageError(inst, 'zh'), /private|https|登录/);
   assert.match(V.usageError(inst, 'en'), /network.*cached data/);
 });
+
+test('formatPlanLabel and planTone normalize subscription tiers', () => {
+  assert.equal(V.formatPlanLabel('google ai ultra'), 'Ultra');
+  assert.equal(V.formatPlanLabel('google ai pro'), 'Pro');
+  assert.equal(V.formatPlanLabel('plus'), 'Plus');
+  assert.equal(V.formatPlanLabel('free'), 'Free');
+  assert.equal(V.formatPlanLabel(''), '');
+  assert.equal(V.planTone('Ultra'), 'ultra');
+  assert.equal(V.planTone('Google AI Pro'), 'pro');
+  assert.equal(V.planTone('plus'), 'plus');
+  assert.equal(V.planTone('Free'), 'free');
+});
